@@ -1,6 +1,30 @@
 import SwiftUI
 import AppKit
 
+@MainActor enum SidebarScrollActivity {
+    private final class Activity {
+        var idleAt: TimeInterval = 0
+    }
+
+    private static let activity = NSMapTable<NSWindow, Activity>(keyOptions: .weakMemory, valueOptions: .strongMemory)
+
+    static func record(in window: NSWindow) {
+        let current: Activity
+        if let existing = activity.object(forKey: window) {
+            current = existing
+        } else {
+            current = Activity()
+            activity.setObject(current, forKey: window)
+        }
+        current.idleAt = ProcessInfo.processInfo.systemUptime + 0.1
+    }
+
+    static func delayRemaining(in window: NSWindow?) -> TimeInterval {
+        guard let window, let current = activity.object(forKey: window) else { return 0 }
+        return max(0, current.idleAt - ProcessInfo.processInfo.systemUptime)
+    }
+}
+
 /// Draw selection on the entire native row, including the disclosure arrow.
 /// The native table still owns keyboard navigation and accessibility selection.
 struct NeutralSidebarSelection: NSViewRepresentable {
@@ -25,6 +49,7 @@ struct NeutralSidebarSelection: NSViewRepresentable {
         private(set) var selectionOverlay: SelectionOverlay?
         private var pointerMonitor: Any?
         private var styleObservation: NSKeyValueObservation?
+        private var sidebarScrollY: CGFloat?
         private let neutralSelection = NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                 ? NSColor.labelColor.withAlphaComponent(0.09) : NSColor.black.withAlphaComponent(0.13)
@@ -74,6 +99,7 @@ struct NeutralSidebarSelection: NSViewRepresentable {
                 table.enclosingScrollView?.contentView.postsBoundsChangedNotifications = true
             }
             if monitor == nil {
+                sidebarScrollY = table.enclosingScrollView?.contentView.bounds.minY
                 monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
                     MainActor.assumeIsolated {
                         guard let self, let table = self.table else { return }
@@ -103,7 +129,14 @@ struct NeutralSidebarSelection: NSViewRepresentable {
                     observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
                         MainActor.assumeIsolated {
                             if name == NSView.boundsDidChangeNotification {
-                                self?.selectionOverlay?.invalidateVisibleRows()
+                                if let self, let clip = self.table?.enclosingScrollView?.contentView, let window = clip.window {
+                                    let y = clip.bounds.minY
+                                    if let previous = self.sidebarScrollY, y != previous {
+                                        SidebarScrollActivity.record(in: window)
+                                    }
+                                    self.sidebarScrollY = y
+                                }
+                                self?.selectionOverlay?.invalidateExposedRows()
                                 return
                             }
                             if name == NSWindow.didResignKeyNotification { self?.cancelPointer() }
@@ -140,11 +173,13 @@ struct NeutralSidebarSelection: NSViewRepresentable {
             cancelPointer()
             selectionOverlay?.removeFromSuperview(); selectionOverlay = nil
             styleObservation = nil
+            sidebarScrollY = nil
             monitor = nil; observers = []; table = nil
         }
     }
     final class SelectionOverlay: NSView {
         weak var table: NSTableView?
+        private var lastVisibleRect = NSRect.null
         var insertionY: CGFloat? { didSet { if insertionY != oldValue { invalidateVisibleRows() } } }
         /// The row under a press that is not selected yet.
         var pressedRow: Int? { didSet { if pressedRow != oldValue { invalidateVisibleRows() } } }
@@ -163,7 +198,28 @@ struct NeutralSidebarSelection: NSViewRepresentable {
             super.viewDidChangeEffectiveAppearance()
             invalidateVisibleRows()
         }
-        func invalidateVisibleRows() { setNeedsDisplay(visibleRect) }
+        func invalidateVisibleRows() {
+            lastVisibleRect = visibleRect
+            setNeedsDisplay(lastVisibleRect)
+        }
+        func invalidateExposedRows() {
+            let visible = visibleRect
+            let exposed = Self.exposedRects(from: lastVisibleRect, to: visible)
+            lastVisibleRect = visible
+            // The overlay scrolls with the table. Preserve its overlapping pixels.
+            for rect in exposed { setNeedsDisplay(rect) }
+        }
+        static func exposedRects(from previous: NSRect, to visible: NSRect) -> [NSRect] {
+            guard !visible.isEmpty, visible != previous else { return [] }
+            let retained = visible.intersection(previous)
+            guard !retained.isEmpty else { return [visible] }
+            return [
+                NSRect(x: visible.minX, y: visible.minY, width: visible.width, height: retained.minY - visible.minY),
+                NSRect(x: visible.minX, y: retained.maxY, width: visible.width, height: visible.maxY - retained.maxY),
+                NSRect(x: visible.minX, y: retained.minY, width: retained.minX - visible.minX, height: retained.height),
+                NSRect(x: retained.maxX, y: retained.minY, width: visible.maxX - retained.maxX, height: retained.height)
+            ].filter { !$0.isEmpty }
+        }
         func selectionRect(forRow index: Int) -> NSRect {
             guard let table else { return .zero }
             return convert(table.rect(ofRow: index), from: table).insetBy(dx: 8, dy: 1)

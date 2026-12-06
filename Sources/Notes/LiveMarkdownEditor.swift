@@ -1389,10 +1389,10 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         scheduleHTMLStartup()
     }
 
-    private func scheduleHTMLStartup() {
+    private func scheduleHTMLStartup(after delay: TimeInterval = 0.016) {
         guard !htmlStartupScheduled, renderedHTML.contains(where: { $0.view.hasPendingLoad }) else { return }
         htmlStartupScheduled = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             self?.startHTMLBatch()
         }
     }
@@ -1401,7 +1401,15 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         htmlStartupScheduled = false
         let viewport = visibleRect
         let pending = renderedHTML.map(\.view).filter(\.hasPendingLoad)
-        let ordered = pending.filter { viewport.intersects($0.frame) } + pending.filter { !viewport.intersects($0.frame) }
+        let visible = pending.filter { viewport.intersects($0.frame) }
+        let quietDelay = SidebarScrollActivity.delayRemaining(in: window)
+        if visible.isEmpty && quietDelay > 0 {
+            scheduleHTMLStartup(after: max(0.016, quietDelay))
+            return
+        }
+        // Creating a WebView can take longer than the batch budget by itself.
+        // Leave offscreen work until the sidebar in this window has settled.
+        let ordered = quietDelay > 0 ? visible : visible + pending.filter { !viewport.intersects($0.frame) }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .milliseconds(12))
         // Every block starts, with visible blocks first and a chance for AppKit

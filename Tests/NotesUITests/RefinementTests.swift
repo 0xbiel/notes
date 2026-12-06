@@ -85,6 +85,24 @@ final class RefinementTests: XCTestCase {
         XCTAssertNotEqual(try pixel(), colored, "The visible selection overlay should paint the row")
     }
 
+    @MainActor func testSidebarScrollDamageLeavesOverlappingRowsIntact() {
+        let viewport = NSRect(x: 0, y: 80, width: 280, height: 110)
+        let overlay = NeutralSidebarSelection.SelectionOverlay.self
+        let forward = viewport.offsetBy(dx: 0, dy: 5)
+        XCTAssertEqual(overlay.exposedRects(from: viewport, to: forward),
+                       [NSRect(x: 0, y: 190, width: 280, height: 5)])
+        XCTAssertEqual(overlay.exposedRects(from: forward, to: viewport),
+                       [NSRect(x: 0, y: 80, width: 280, height: 5)])
+        let diagonal = viewport.offsetBy(dx: 3, dy: 5)
+        XCTAssertEqual(overlay.exposedRects(from: viewport, to: diagonal), [
+            NSRect(x: 3, y: 190, width: 280, height: 5),
+            NSRect(x: 280, y: 85, width: 3, height: 105)
+        ])
+        XCTAssertTrue(overlay.exposedRects(from: viewport, to: viewport).isEmpty)
+        let jump = viewport.offsetBy(dx: 0, dy: 120)
+        XCTAssertEqual(overlay.exposedRects(from: viewport, to: jump), [jump])
+    }
+
     func testLibrarySeparatesOriginalVideoFromExtractedAudioAndMicrophone() {
         var video = MediaJob(notebookID: "test", subject: "Test", note: "Test.md", sourceName: "Lecture.MP4")
         video.audioRelativePath = "extracted.wav"

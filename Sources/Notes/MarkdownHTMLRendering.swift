@@ -10,32 +10,70 @@ struct RenderedMarkdownHTML {
     var foldedRange: NSRange { NSRange(location: block.range.location + 1, length: block.range.length - 1) }
 }
 
-@MainActor private enum MarkdownHTMLWheelRouter {
-    private static var hosts: [ObjectIdentifier: Int] = [:]
-    private static var monitor: Any?
+@MainActor enum MarkdownHTMLWheelRouter {
+    @MainActor fileprivate final class Viewport {
+        let id: ObjectIdentifier
+        weak var clip: NSClipView?
+        var embeds = 1
 
-    static func register(_ window: ObjectIdentifier) {
-        hosts[window, default: 0] += 1
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            let handled = MainActor.assumeIsolated { forward(event) }
-            return handled ? nil : event
+        init(_ clip: NSClipView) {
+            id = ObjectIdentifier(clip)
+            self.clip = clip
+        }
+
+        func contains(_ location: NSPoint, in window: NSWindow) -> Bool {
+            guard let clip, clip.window === window else { return false }
+            let point = clip.convert(location, from: nil)
+            guard clip.bounds.contains(point), clip.visibleRect.contains(point) else { return false }
+            var ancestor: NSView? = clip
+            while let view = ancestor {
+                guard !view.isHidden, view.alphaValue > 0 else { return false }
+                ancestor = view.superview
+            }
+            return true
         }
     }
 
-    static func unregister(_ window: ObjectIdentifier) {
-        if let count = hosts[window], count > 1 { hosts[window] = count - 1 }
-        else { hosts.removeValue(forKey: window) }
+    private static var hosts: [ObjectIdentifier: Viewport] = [:]
+    private static var monitor: Any?
+
+    fileprivate static func register(_ clip: NSClipView) -> Viewport {
+        let id = ObjectIdentifier(clip)
+        if let viewport = hosts[id], viewport.clip === clip {
+            viewport.embeds += 1
+            return viewport
+        }
+        let viewport = Viewport(clip)
+        hosts[id] = viewport
+        if monitor == nil {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+                let handled = MainActor.assumeIsolated {
+                    if let window = event.window {
+                        return forward(event, at: event.locationInWindow, in: window)
+                    }
+                    return false
+                }
+                return handled ? nil : event
+            }
+        }
+        return viewport
+    }
+
+    fileprivate static func unregister(_ viewport: Viewport) {
+        guard hosts[viewport.id] === viewport else { return }
+        viewport.embeds -= 1
+        if viewport.embeds == 0 { hosts.removeValue(forKey: viewport.id) }
         if hosts.isEmpty, let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
     }
 
-    private static func forward(_ event: NSEvent) -> Bool {
-        guard let window = event.window, hosts[ObjectIdentifier(window)] != nil, window.attachedSheet == nil,
-              let hit = (window.contentView?.superview ?? window.contentView)?.hitTest(event.locationInWindow) else { return false }
+    static func forward(_ event: NSEvent, at location: NSPoint, in window: NSWindow) -> Bool {
+        guard event.type == .scrollWheel, window.isVisible, !window.isMiniaturized, window.attachedSheet == nil,
+              hosts.values.contains(where: { $0.contains(location, in: window) }),
+              let hit = (window.contentView?.superview ?? window.contentView)?.hitTest(location) else { return false }
         var candidate: NSView? = hit
         while let view = candidate {
             if let embedded = view as? MarkdownHTMLView {
-                return embedded.forwardScrollEvent(event, at: event.locationInWindow, in: window, hitView: hit)
+                return embedded.forwardScrollEvent(event, at: location, in: window, hitView: hit)
             }
             candidate = view.superview
         }
@@ -61,7 +99,7 @@ struct RenderedMarkdownHTML {
     var hasPendingLoad: Bool { pendingSource != nil }
     private(set) var contentHeight: CGFloat = 24
     private(set) var hasMeasuredContent = false
-    nonisolated(unsafe) private var scrollWindow: ObjectIdentifier?
+    nonisolated(unsafe) private var scrollHost: MarkdownHTMLWheelRouter.Viewport?
     var heightChanged: (() -> Void)?
     var waitsForHostLayout = false
     override var isFlipped: Bool { true }
@@ -115,14 +153,17 @@ struct RenderedMarkdownHTML {
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        unregisterScrollHost()
+        registerScrollHost()
+    }
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
         registerScrollHost()
     }
     private func registerScrollHost() {
-        guard scrollWindow == nil, activeWebView != nil, let window else { return }
-        let id = ObjectIdentifier(window)
-        scrollWindow = id
-        MarkdownHTMLWheelRouter.register(id)
+        let clip = activeWebView != nil && window != nil ? enclosingScrollView?.contentView : nil
+        if let clip, scrollHost?.clip === clip { return }
+        unregisterScrollHost()
+        if let clip { scrollHost = MarkdownHTMLWheelRouter.register(clip) }
     }
     @discardableResult func forwardScrollEvent(_ event: NSEvent) -> Bool {
         guard let window, event.window === window else { return false }
@@ -138,9 +179,9 @@ struct RenderedMarkdownHTML {
         return true
     }
     private func unregisterScrollHost() {
-        guard let scrollWindow else { return }
-        self.scrollWindow = nil
-        MarkdownHTMLWheelRouter.unregister(scrollWindow)
+        guard let scrollHost else { return }
+        self.scrollHost = nil
+        MarkdownHTMLWheelRouter.unregister(scrollHost)
     }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.frameInfo.isMainFrame, let number = message.body as? NSNumber else { return }
@@ -166,7 +207,7 @@ struct RenderedMarkdownHTML {
         activeWebView?.configuration.userContentController.removeScriptMessageHandler(forName: "notebookHTMLHeight")
     }
     deinit {
-        if let scrollWindow { Task { @MainActor in MarkdownHTMLWheelRouter.unregister(scrollWindow) } }
+        if let scrollHost { Task { @MainActor in MarkdownHTMLWheelRouter.unregister(scrollHost) } }
     }
     private final class WeakHeightHandler: NSObject, WKScriptMessageHandler {
         weak var owner: MarkdownHTMLView?

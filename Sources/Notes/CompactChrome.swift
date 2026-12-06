@@ -47,9 +47,16 @@ final class CompactChrome: ObservableObject {
 
     /// Deterministic clock makes edge crossing and cancellation independently testable.
     func update(now: TimeInterval, sidebarHit: Bool, toolbarHit: Bool, hold: Bool) {
+        guard compact else { return }
         if !sidebarHit { suppressRevealUntilExit = false }
-        if sidebarHit && !suppressRevealUntilExit { sidebarRevealed = true; sidebarDeadline = nil }
-        if toolbarHit { toolbarRevealed = true; toolbarDeadline = nil }
+        if sidebarHit && !suppressRevealUntilExit {
+            if !sidebarRevealed { sidebarRevealed = true }
+            sidebarDeadline = nil
+        }
+        if toolbarHit {
+            if !toolbarRevealed { toolbarRevealed = true }
+            toolbarDeadline = nil
+        }
         guard !hold else { sidebarDeadline = nil; toolbarDeadline = nil; return }
         if !sidebarHit && !pinned && sidebarRevealed {
             if let deadline = sidebarDeadline, now >= deadline { sidebarRevealed = false; sidebarDeadline = nil }
@@ -131,10 +138,14 @@ final class ChromeWindowView: NSView {
     func syncButtons() {
         guard let window = attachedWindow else { return }
         // Custom sidebar controls replace AppKit's; keep the native ones hidden.
-        for type in Self.buttonTypes { window.standardWindowButton(type)?.isHidden = true }
+        for type in Self.buttonTypes {
+            if let button = window.standardWindowButton(type), !button.isHidden { button.isHidden = true }
+        }
     }
     func trackPointer() {
         guard let window = attachedWindow, window.isVisible else { return }
+        defer { syncButtons() }
+        guard chrome.compact else { return }
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         let inside = bounds.contains(point)
         // Flipped coordinates are normalized here; the view may be hosted either way.
@@ -144,7 +155,6 @@ final class ChromeWindowView: NSView {
         chrome.update(now: ProcessInfo.processInfo.systemUptime,
                       sidebarHit: sidebar, toolbarHit: toolbar,
                       hold: menuDepth > 0 || modalPresented || NSEvent.pressedMouseButtons != 0)
-        syncButtons()
     }
     func detach() {
         timer?.invalidate(); timer = nil
