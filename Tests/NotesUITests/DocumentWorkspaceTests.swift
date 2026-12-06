@@ -273,9 +273,11 @@ final class DocumentWorkspaceTests: XCTestCase {
         model.documentWorkspace.swap(noteID, pdfID)
         try await settle()
         XCTAssertTrue(find(MarkdownTextView.self, in: host).first === editor)
+        let splitPDFWidth = pdf.frame.width
         model.openNote("Second.md")
         try await settle()
         XCTAssertTrue(find(LibraryPDFNativeView.self, in: host).first === pdf)
+        XCTAssertEqual(pdf.frame.width, splitPDFWidth, accuracy: 1, "A retained background pane should keep its last displayed width")
         model.selectWorkspaceTab(pdfID)
         try await settle()
         XCTAssertTrue(find(LibraryPDFNativeView.self, in: host).first === pdf)
@@ -313,6 +315,9 @@ final class DocumentWorkspaceTests: XCTestCase {
         editor.insertText("Typed in first pane", replacementRange: NSRange(location: 0, length: 0))
         XCTAssertTrue(model.drafts["First.md"]?.contains("Typed in first pane") == true)
         XCTAssertEqual(model.drafts["Second.md"], "# Second\n")
+        model.changeDraft("# Updated from the model\n", for: "First.md")
+        try await settle()
+        XCTAssertEqual(editor.string, "# Updated from the model\n")
         if let output = ProcessInfo.processInfo.environment["NOTES_PANES_SCREENSHOT"] {
             let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -345,6 +350,88 @@ final class DocumentWorkspaceTests: XCTestCase {
         XCTAssertEqual(restored.drafts["First.md"], "First edited while another pane has focus")
     }
 
+    @MainActor func testRestoredBackgroundTabsLoadOnFirstSelectionAndRetainPDFZoom() async throws {
+        _ = NSApplication.shared
+        let (model, root) = try fixture()
+        model.openNote("Second.md")
+        let secondNoteID = try XCTUnwrap(model.documentWorkspace.focusedID)
+        model.openLibraryFile("Reference.pdf")
+        let pdfID = try XCTUnwrap(model.documentWorkspace.focusedID)
+        model.openNote("First.md")
+        let noteID = try XCTUnwrap(model.documentWorkspace.focusedID)
+
+        let restored = Workbench(workspaceRoot: root)
+        restored.hideStudyComposer = true
+        defer { restored.media?.shutdown(); restored.ai?.stop(); restored.assistant?.stop(); restored.maps?.shutdown() }
+        XCTAssertEqual(restored.documentWorkspace.visibleIDs, [noteID])
+        XCTAssertTrue(restored.documentWorkspace.documents.contains { $0.id == pdfID })
+        XCTAssertNil(restored.drafts["Second.md"], "A clean background note should be read on demand")
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: DocumentWorkspaceView(model: restored))
+        window.contentView = host
+        window.setFrameOrigin(NSPoint(x: -6000, y: -6000)); window.orderFrontRegardless()
+        defer { window.orderOut(nil); window.close() }
+        func settle() async throws { try await Task.sleep(for: .milliseconds(150)); host.layoutSubtreeIfNeeded() }
+        func findPDF(in view: NSView) -> LibraryPDFNativeView? {
+            (view as? LibraryPDFNativeView) ?? view.subviews.lazy.compactMap { findPDF(in: $0) }.first
+        }
+
+        try await settle()
+        XCTAssertNil(findPDF(in: host), "A restored background tab must stay unloaded until selected")
+        restored.selectWorkspaceTab(secondNoteID)
+        XCTAssertEqual(restored.drafts["Second.md"], "# Second\n")
+        restored.selectWorkspaceTab(pdfID)
+        try await settle()
+        let pdf = try XCTUnwrap(findPDF(in: host))
+        pdf.controller?.setPercentage(125)
+        restored.selectWorkspaceTab(noteID)
+        try await settle()
+        XCTAssertTrue(findPDF(in: host) === pdf)
+        restored.selectWorkspaceTab(pdfID)
+        try await settle()
+        XCTAssertTrue(findPDF(in: host) === pdf)
+        XCTAssertEqual(pdf.scaleFactor, 1.25, accuracy: 0.001)
+    }
+
+    @MainActor func testWarmTabReloadsAnExternalWriteAndRejectsReplacingLinks() throws {
+        let (model, _) = try fixture()
+        model.openNote("First.md")
+        let first = try XCTUnwrap(model.documentWorkspace.focusedID)
+        XCTAssertEqual(model.drafts["First.md"], "# First\n")
+        model.openNote("Second.md")
+        let second = try XCTUnwrap(model.documentWorkspace.focusedID)
+
+        let workspace = try XCTUnwrap(model.workspace)
+        let url = try workspace.noteURL("First.md")
+        let originalDate = try XCTUnwrap(url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        let file = try FileHandle(forWritingTo: url)
+        try file.write(contentsOf: Data("# Fresh\n".utf8))
+        try file.close()
+        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: url.path)
+
+        model.selectWorkspaceTab(first)
+        XCTAssertEqual(model.drafts["First.md"], "# Fresh\n")
+        XCTAssertEqual(model.bases["First.md"], "# Fresh\n")
+        model.selectWorkspaceTab(second)
+
+        try Data("# Caf\u{00e9}\n".utf8).write(to: url, options: .atomic)
+        model.selectWorkspaceTab(first)
+        model.selectWorkspaceTab(second)
+        let decomposed = Data("# Cafe\u{0301}\n".utf8)
+        try decomposed.write(to: url, options: .atomic)
+        model.selectWorkspaceTab(first)
+        XCTAssertEqual(model.drafts["First.md"].map { Data($0.utf8) }, decomposed)
+        model.selectWorkspaceTab(second)
+
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: workspace.noteURL("Second.md"))
+        model.selectWorkspaceTab(first)
+        XCTAssertNotNil(model.errorText)
+        XCTAssertEqual(model.selectedNote, "Second.md")
+    }
+
     @MainActor func testRenameMoveAndDeletionUpdateAllOpenPanes() throws {
         let (model, _) = try fixture()
         model.openNote("First.md")
@@ -374,5 +461,161 @@ final class DocumentWorkspaceTests: XCTestCase {
         XCTAssertEqual(model.documentWorkspace.focusedID, id)
         XCTAssertEqual(model.drafts["First.md"], "Recover this")
         XCTAssertEqual(try model.workspace?.readNote("First.md"), "External change")
+    }
+
+    @MainActor func testTabSwitchReturnsBeforeSaveAndDraftSurvivesReload() throws {
+        let (model, root) = try fixture()
+        let workspace = try XCTUnwrap(model.workspace)
+        let first = try XCTUnwrap(model.documentWorkspace.focusedID)
+        model.openNote("Second.md")
+        let second = try XCTUnwrap(model.documentWorkspace.focusedID)
+        let original = try workspace.readNote("Second.md")
+        let pending = original + "Recovered from the draft archive\n"
+        model.changeDraft(pending)
+
+        model.selectWorkspaceTab(first)
+        XCTAssertEqual(model.documentWorkspace.focusedID, first)
+        XCTAssertEqual(model.selectedNote, "First.md")
+        XCTAssertEqual(try workspace.readNote("Second.md"), original)
+        XCTAssertNotNil(model.autosaveTasks["Second.md"])
+        model.autosaveTasks["Second.md"]?.cancel()
+
+        let restored = Workbench(workspaceRoot: root)
+        defer { restored.assistant?.stop(); restored.ai?.stop(); restored.media?.shutdown(); restored.maps?.shutdown() }
+        XCTAssertNil(restored.errorText)
+        XCTAssertTrue(restored.hasDraft(for: "Second.md"))
+        XCTAssertEqual(restored.drafts["Second.md"], pending)
+        XCTAssertEqual(restored.bases["Second.md"], original)
+        XCTAssertEqual(try workspace.readNote("Second.md"), original)
+
+        restored.selectWorkspaceTab(second)
+        XCTAssertEqual(restored.selectedNote, "Second.md")
+        XCTAssertEqual(restored.draftText, pending)
+        restored.saveDraft()
+        XCTAssertEqual(try workspace.readNote("Second.md"), pending)
+        XCTAssertFalse(restored.hasDraft(for: "Second.md"))
+        XCTAssertNil(restored.errorText)
+    }
+
+    @MainActor func testTabSwitchKeepsPerPathAutosaveForBothPanes() async throws {
+        let (model, _) = try fixture()
+        let workspace = try XCTUnwrap(model.workspace)
+        let first = try XCTUnwrap(model.documentWorkspace.focusedID)
+        model.splitWorkspace(.horizontal, path: "Second.md")
+        let second = try XCTUnwrap(model.documentWorkspace.focusedID)
+        let previousFirst = try workspace.readNote("First.md")
+        let previousSecond = try workspace.readNote("Second.md")
+        model.changeDraft(previousFirst + "Edit assigned to the pane without focus\n", for: "First.md")
+        model.changeDraft(previousSecond + "Edit in the active pane\n", for: "Second.md")
+
+        model.selectWorkspaceTab(first)
+        XCTAssertEqual(model.documentWorkspace.focusedID, first)
+        XCTAssertTrue(model.hasDraft(for: "First.md"))
+        XCTAssertTrue(model.hasDraft(for: "Second.md"))
+        XCTAssertEqual(try workspace.readNote("Second.md"), previousSecond)
+        model.selectWorkspaceTab(second)
+        XCTAssertEqual(model.selectedNote, "Second.md")
+        XCTAssertNotNil(model.autosaveTasks["First.md"])
+        XCTAssertNotNil(model.autosaveTasks["Second.md"])
+        try await waitForAutosave(model, path: "First.md")
+        try await waitForAutosave(model, path: "Second.md")
+
+        XCTAssertEqual(try workspace.readNote("First.md"), previousFirst + "Edit assigned to the pane without focus\n")
+        XCTAssertEqual(try workspace.readNote("Second.md"), previousSecond + "Edit in the active pane\n")
+        XCTAssertFalse(model.hasDraft(for: "First.md"))
+        XCTAssertFalse(model.hasDraft(for: "Second.md"))
+        XCTAssertNil(model.errorText)
+    }
+
+    @MainActor func testTabSwitchAutosavePreservesDraftOnExternalConflictAndRetries() async throws {
+        let (model, _) = try fixture()
+        let workspace = try XCTUnwrap(model.workspace)
+        let first = try XCTUnwrap(model.documentWorkspace.focusedID)
+        model.openNote("Second.md")
+        let second = try XCTUnwrap(model.documentWorkspace.focusedID)
+        let original = try workspace.readNote("Second.md")
+        let pending = original + "Pending local edit\n"
+        let url = try workspace.noteURL("Second.md")
+        model.changeDraft(pending)
+        try Data("External change".utf8).write(to: url, options: .atomic)
+
+        model.selectWorkspaceTab(first)
+        XCTAssertEqual(model.documentWorkspace.focusedID, first)
+        try await waitForAutosave(model, path: "Second.md")
+        XCTAssertNotNil(model.errorText)
+        XCTAssertEqual(try workspace.readNote("Second.md"), "External change")
+        let archive = try JSONDecoder().decode(DraftArchive.self, from: workspace.readStorage("editor-drafts.json"))
+        XCTAssertEqual(archive.drafts["Second.md"], pending)
+        XCTAssertEqual(archive.bases["Second.md"], original)
+
+        model.selectWorkspaceTab(second)
+        XCTAssertEqual(model.draftText, pending)
+        try Data(original.utf8).write(to: url, options: .atomic)
+        model.selectWorkspaceTab(first)
+        XCTAssertNotNil(model.autosaveTasks["Second.md"], "Switch away schedules one retry for a still-pending draft")
+        try await waitForAutosave(model, path: "Second.md")
+        XCTAssertEqual(try workspace.readNote("Second.md"), pending)
+        XCTAssertFalse(model.hasDraft(for: "Second.md"))
+    }
+
+    @MainActor func testTabSwitchStaysOnUnsavedNoteWhenRecoveryAndSaveFail() throws {
+        let (model, _) = try fixture()
+        let workspace = try XCTUnwrap(model.workspace)
+        let first = try XCTUnwrap(model.documentWorkspace.focusedID)
+        model.openNote("Second.md")
+        let second = try XCTUnwrap(model.documentWorkspace.focusedID)
+        let original = try workspace.readNote("Second.md")
+        let pending = original + "Keep this newest edit\n"
+        let note = try workspace.noteURL("Second.md")
+        let archive = workspace.storageRoot.appendingPathComponent("editor-drafts.json")
+        let fm = FileManager.default
+        model.changeDraft(original + "Older recovery copy\n")
+        try fm.removeItem(at: archive)
+        try fm.createDirectory(at: archive, withIntermediateDirectories: false)
+        model.changeDraft(pending)
+        try Data("External change".utf8).write(to: note, options: .atomic)
+
+        model.selectWorkspaceTab(first)
+        XCTAssertEqual(model.documentWorkspace.focusedID, second)
+        XCTAssertEqual(model.selectedNote, "Second.md")
+        XCTAssertEqual(model.draftText, pending)
+        XCTAssertEqual(try workspace.readNote("Second.md"), "External change")
+        XCTAssertNotNil(model.errorText)
+
+        try fm.removeItem(at: archive)
+        try Data(original.utf8).write(to: note, options: .atomic)
+        model.selectWorkspaceTab(first)
+        XCTAssertEqual(model.documentWorkspace.focusedID, first)
+        XCTAssertEqual(try workspace.readNote("Second.md"), pending, "Fallback saves synchronously if no current recovery copy exists")
+        XCTAssertFalse(model.hasDraft(for: "Second.md"))
+    }
+
+    @MainActor func testTabSwitchChecksThatTheRecoveryFileWasNotReplaced() throws {
+        let (model, _) = try fixture()
+        let workspace = try XCTUnwrap(model.workspace)
+        let first = try XCTUnwrap(model.documentWorkspace.focusedID)
+        model.openNote("Second.md")
+        let second = try XCTUnwrap(model.documentWorkspace.focusedID)
+        let original = try workspace.readNote("Second.md")
+        let pending = original + "Current local edit\n"
+        let note = try workspace.noteURL("Second.md")
+        model.changeDraft(pending)
+        let replacementArchive = DraftArchive(drafts: [:], bases: [:])
+        try workspace.writeStorage("editor-drafts.json", data: JSONEncoder().encode(replacementArchive))
+        try Data("External change".utf8).write(to: note, options: .atomic)
+
+        model.selectWorkspaceTab(first)
+        XCTAssertEqual(model.documentWorkspace.focusedID, second)
+        XCTAssertEqual(model.draftText, pending)
+        XCTAssertEqual(try workspace.readNote("Second.md"), "External change")
+        XCTAssertNotNil(model.errorText)
+    }
+
+    @MainActor private func waitForAutosave(_ model: Workbench, path: String) async throws {
+        for _ in 0..<150 {
+            if model.autosaveTasks[path] == nil { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Autosave did not finish")
     }
 }

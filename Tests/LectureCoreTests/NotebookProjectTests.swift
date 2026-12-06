@@ -1,3 +1,4 @@
+import Darwin
 import XCTest
 @testable import LectureCore
 
@@ -95,6 +96,68 @@ final class NotebookProjectTests: XCTestCase {
         }
         XCTAssertThrowsError(try store.apply("derecho", summary: "Stale", changes: [.init(path: "One.md", before: "Old", after: "No")]))
         XCTAssertEqual(try workspace.readNote("One.md"), "One")
+    }
+
+    func testBatchCapturePreservesSeparateNotebooksAndExternalChanges() throws {
+        let (workspace, store, _) = try fixture()
+        try workspace.createNote("Outside edit.md", text: "Original")
+        try workspace.createNote("Cuadernos/Other/Formula.tex", text: "\\alpha")
+        try store.captureAll(summary: "Initial")
+        let initial = try XCTUnwrap(store.timeline("derecho").last)
+        let other = try XCTUnwrap(store.timeline("other").last)
+        XCTAssertEqual(initial.files.keys.sorted(), ["One.md", "Outside edit.md"])
+        XCTAssertEqual(other.files.keys.sorted(), ["Cuadernos/Other/Formula.tex"])
+        XCTAssertEqual(NotebookProjectStore.digest("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+        try Data("Changed on disk".utf8).write(to: workspace.noteURL("Outside edit.md"), options: .atomic)
+        let updated = try store.apply("derecho", summary: "Edit One", changes: [.init(path: "One.md", before: "One", after: "Edited")])
+        let history = store.timeline("derecho")
+        XCTAssertEqual(history.map(\.changedFiles), [["One.md", "Outside edit.md"], ["Outside edit.md"], ["One.md"]])
+        XCTAssertEqual(try store.content(XCTUnwrap(initial.files["Outside edit.md"])), "Original")
+        XCTAssertEqual(try store.content(XCTUnwrap(updated.files["Outside edit.md"])), "Changed on disk")
+        XCTAssertEqual(try workspace.readNote("Outside edit.md"), "Changed on disk")
+        XCTAssertEqual(store.timeline("other"), [other])
+    }
+
+    func testCombinedLibraryListingMatchesSeparateListingsAndHiddenFileRules() throws {
+        let (workspace, _, _) = try fixture()
+        try workspace.createNote("Visible/Formula.tex", text: "\\alpha")
+        try workspace.createNote("Visible/Panel.ui.html", text: "<p>Example</p>")
+        try workspace.createNote("Finder hidden.md", text: "Hidden")
+        try workspace.createNote("Hidden folder/Nested.md", text: "Hidden")
+        try workspace.createAsset(".palladium-images/asset.png", data: Data([1]))
+        for path in ["Finder hidden.md", "Hidden folder"] {
+            let url = workspace.courseRoot.appendingPathComponent(path)
+            XCTAssertEqual(chflags(url.path, UInt32(UF_HIDDEN)), 0)
+        }
+
+        let contents = try workspace.libraryContents()
+        XCTAssertEqual(contents.notes, try workspace.noteNames())
+        XCTAssertEqual(contents.files, try workspace.fileNames())
+        XCTAssertEqual(contents.folders, try workspace.folderNames())
+        XCTAssertEqual(contents.notes, ["One.md"])
+        XCTAssertEqual(contents.folders, ["Visible"])
+        XCTAssertTrue(contents.files.contains(".palladium-images/asset.png"))
+        XCTAssertTrue(contents.files.contains("Hidden folder/Nested.md"))
+        XCTAssertEqual(try workspace.editableNames(), ["One.md", "Visible/Formula.tex", "Visible/Panel.ui.html"])
+    }
+
+    func testLibraryAndEditableListingsRejectFileLinks() throws {
+        let (workspace, _, root) = try fixture()
+        let fm = FileManager.default
+        let original = root.appendingPathComponent("Outside.md")
+        try Data("Leave untouched".utf8).write(to: original)
+        let alias = workspace.courseRoot.appendingPathComponent("Alias.md")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: original)
+        XCTAssertThrowsError(try workspace.libraryContents())
+        XCTAssertThrowsError(try workspace.editableNames())
+        XCTAssertThrowsError(try workspace.readNote("Alias.md"))
+        try fm.removeItem(at: alias)
+        try fm.linkItem(at: original, to: alias)
+        XCTAssertThrowsError(try workspace.libraryContents())
+        XCTAssertThrowsError(try workspace.editableNames())
+        XCTAssertThrowsError(try workspace.readNote("Alias.md"))
+        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "Leave untouched")
     }
     func testFailedSecondWriteRollsBackEntireGroup() throws {
         let (workspace, store, _) = try fixture()

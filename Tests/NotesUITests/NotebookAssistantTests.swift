@@ -335,6 +335,21 @@ final class NotebookAssistantTests: XCTestCase {
         XCTAssertEqual(assistant.chat(model.currentNotebook)?.messages.last?.role, "error")
         XCTAssertEqual(try model.workspace!.readNote("Inicio.md"), "# Inicio\n\nTexto inicial.\n")
     }
+    @MainActor func testRestartDoesNotRewriteUnchangedChatDraft() throws {
+        let (model, assistant, _) = try fixture()
+        let notebook = model.currentNotebook
+        assistant.setDraft("Keep this draft", notebook: notebook)
+        let workspace = assistant.store.workspace
+        let url = workspace.storageRoot.appendingPathComponent("projects/\(NotebookProjectStore.digest(notebook.id))/state.json")
+        let original = try Data(contentsOf: url)
+        let originalInode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? NSNumber)
+
+        let reopened = try NotebookAssistantController(store: NotebookProjectStore(workspace: workspace, notebooks: [notebook]))
+        XCTAssertEqual(reopened.chat(notebook)?.draft, "Keep this draft")
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? NSNumber, originalInode)
+    }
+
     @MainActor func testDictationAppendsToOriginatingDraftWithoutSendingOrOverwritingEdits() throws {
         let (model, assistant, _) = try fixture()
         let notebook = model.currentNotebook

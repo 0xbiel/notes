@@ -39,6 +39,52 @@ final class RefinementTests: XCTestCase {
         XCTAssertNil(overlay.superview)
     }
 
+    @MainActor func testSidebarPaintsSelectedRowsAfterTheyScrollIntoView() throws {
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 280, height: 110)
+        let root = NSView(frame: frame)
+        let scroll = NSScrollView(frame: frame)
+        let table = NSTableView(frame: frame)
+        let source = SidebarSelectionDataSource(count: 64)
+        table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name")))
+        table.dataSource = source
+        table.rowHeight = 24
+        scroll.documentView = table
+        root.addSubview(scroll)
+        let bridge = NeutralSidebarSelection.SelectionBridge(frame: .zero)
+        root.addSubview(bridge)
+        let window = NSWindow(contentRect: frame.offsetBy(dx: -6000, dy: -6000), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = root
+        window.orderFrontRegardless()
+        defer { bridge.disconnect(); window.orderOut(nil); window.close() }
+
+        table.reloadData()
+        table.setFrameSize(NSSize(width: frame.width, height: table.rect(ofRow: table.numberOfRows - 1).maxY))
+        bridge.connect()
+        let overlay = try XCTUnwrap(bridge.selectionOverlay)
+        let index = 60
+        table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        scroll.contentView.scroll(to: .zero)
+        XCTAssertFalse(overlay.visibleRect.intersects(overlay.selectionRect(forRow: index)))
+
+        table.scrollRowToVisible(index)
+        window.displayIfNeeded()
+        let selected = overlay.selectionRect(forRow: index)
+        let probe = NSRect(x: selected.midX - 2, y: selected.midY - 2, width: 4, height: 4)
+        XCTAssertTrue(overlay.visibleRect.contains(probe))
+        XCTAssertEqual(table.selectedRowIndexes, IndexSet(integer: index))
+
+        func pixel() throws -> NSColor {
+            let bitmap = try XCTUnwrap(overlay.bitmapImageRepForCachingDisplay(in: probe))
+            overlay.cacheDisplay(in: probe, to: bitmap)
+            return try XCTUnwrap(bitmap.colorAt(x: 2, y: 2))
+        }
+        let colored = try pixel()
+        table.deselectAll(nil)
+        XCTAssertNotEqual(try pixel(), colored, "The visible selection overlay should paint the row")
+    }
+
     func testLibrarySeparatesOriginalVideoFromExtractedAudioAndMicrophone() {
         var video = MediaJob(notebookID: "test", subject: "Test", note: "Test.md", sourceName: "Lecture.MP4")
         video.audioRelativePath = "extracted.wav"
@@ -155,5 +201,7 @@ final class RefinementTests: XCTestCase {
 }
 
 @MainActor private final class SidebarSelectionDataSource: NSObject, NSTableViewDataSource {
-    func numberOfRows(in tableView: NSTableView) -> Int { 4 }
+    let count: Int
+    init(count: Int = 4) { self.count = count }
+    func numberOfRows(in tableView: NSTableView) -> Int { count }
 }

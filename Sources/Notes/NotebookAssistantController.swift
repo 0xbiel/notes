@@ -120,16 +120,18 @@ final class NotebookAssistantController: ObservableObject {
     init(store: NotebookProjectStore) throws {
         self.store = store; transport = NotesProviderTransport(store: LocalMediaStore(workspace: store.workspace))
         for notebook in store.notebooks {
-            var state = try store.loadState(notebook)
+            let saved = try store.loadState(notebook)
+            var state = saved
             state.chats += state.pendingDrafts ?? []
             state.pendingDrafts = nil
             state.chats.removeAll { $0.messages.isEmpty && $0.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && ($0.attachments ?? []).isEmpty && ($0.queuedPrompts ?? []).isEmpty }
             if !state.chats.contains(where: { $0.id == state.activeChatID }) { state.activeChatID = state.chats.last?.id }
             for i in state.chats.indices where state.chats[i].messages.last?.role == "user" {
                 state.chats[i].messages.append(.init(role: "error", text: "Petición interrumpida. Revisa el historial antes de volver a enviar."))
-                try store.saveState(state, notebookID: notebook.id)
             }
-            try save(state, id: notebook.id)
+            let recovered = persistedState(state)
+            if recovered != saved { try store.saveState(recovered, notebookID: notebook.id) }
+            states[notebook.id] = state
             for chat in state.chats where chat.messages.contains(where: { $0.contextCompacted == true }) {
                 compactedContexts.insert(RunKey(notebookID: notebook.id, chatID: chat.id))
             }
@@ -156,14 +158,17 @@ final class NotebookAssistantController: ObservableObject {
     func composerError(_ notebook: Notebook) -> String? {
         recordedErrorNotebookID == nil || (recordedErrorNotebookID == notebook.id && recordedErrorChatID == chat(notebook)?.id) ? error : nil
     }
-    private func save(_ state: NotebookProjectState, id: String) throws {
+    private func persistedState(_ state: NotebookProjectState) -> NotebookProjectState {
         var persisted = state
         persisted.chats = state.chats.filter { !$0.messages.isEmpty }
         persisted.pendingDrafts = state.chats.filter { $0.messages.isEmpty && (!$0.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !($0.attachments ?? []).isEmpty || !($0.queuedPrompts ?? []).isEmpty) }
         if !persisted.chats.contains(where: { $0.id == persisted.activeChatID }) && !(persisted.pendingDrafts ?? []).contains(where: { $0.id == persisted.activeChatID }) {
             persisted.activeChatID = persisted.chats.last?.id
         }
-        try store.saveState(persisted, notebookID: id); states[id] = state
+        return persisted
+    }
+    private func save(_ state: NotebookProjectState, id: String) throws {
+        try store.saveState(persistedState(state), notebookID: id); states[id] = state
     }
     func saveProfile(_ profile: NotebookProfile, notebook: Notebook) {
         do { var value = state(notebook); value.profile = profile; try save(value, id: notebook.id) }
@@ -876,7 +881,7 @@ extension Workbench {
             assistant.permissionProvider = { [weak ai] in ai?.providerSettings.editAutonomy ?? .review }
             var disk = try projects.texts(notebook.id)
             var effective = disk
-            for (path, text) in drafts where projects.owner(of: path)?.id == notebook.id && hasDraft(for: path) { effective[path] = text }
+            for path in drafts.keys where projects.owner(of: path)?.id == notebook.id && hasDraft(for: path) { effective[path] = drafts[path] }
             for (path, editor) in latexEditors where projects.owner(of: path)?.id == notebook.id && editor.dirty { effective[path] = editor.source }
             let snapshot = effective
             assistant.send(notebook: notebook, document: item == nil ? selectedLibraryPath : item?.document, texts: snapshot, configuration: item?.configuration ?? ai.providerSettings.selected, chatID: chatID, queuedInput: item, webEnabled: notebookWebEnabled, permission: ai.providerSettings.editAutonomy ?? .review, beforeCommand: { [weak self] in
@@ -925,15 +930,15 @@ extension Workbench {
     func refreshProjectFiles(_ paths: [String]) {
         guard let workspace else { return }
         do {
-            notes = try workspace.noteNames(); libraryFiles = try workspace.fileNames(); folders = try workspace.folderNames()
+            try refreshLibraryContents()
             mapContentChanged(paths)
-            let previousTexts = drafts
+            let previousTexts = paths.map { drafts[$0] ?? "" }
             for path in paths {
                 let text = notes.contains(path) ? try workspace.readNote(path) : nil
                 drafts[path] = text; bases[path] = text
             }
-            for path in paths {
-                synchronizeDocumentImages(previous: previousTexts[path] ?? "", current: drafts[path] ?? "", note: path)
+            for (path, previous) in zip(paths, previousTexts) {
+                synchronizeDocumentImages(previous: previous, current: drafts[path] ?? "", note: path)
             }
             persistDrafts()
             documentWorkspace.retainPaths(Set(libraryFiles.filter { projects?.owner(of: $0)?.archivedAt == nil }))
@@ -972,7 +977,7 @@ extension Workbench {
         var path = stem + ".md", index = 2
         while notes.contains(path) { path = stem + " (\(index)).md"; index += 1 }
         try workspace.createNote(path, text: "# \(title)\n\n")
-        notes = try workspace.noteNames(); folders = try workspace.folderNames()
+        try refreshLibraryContents()
         return path
     }
 }

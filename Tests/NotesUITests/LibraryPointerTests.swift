@@ -44,12 +44,15 @@ final class LibraryPointerTests: XCTestCase {
         }
     }
 
-    @MainActor private func sidebar() throws -> Sidebar {
+    @MainActor private func sidebar(extraNotes: Int = 0) throws -> Sidebar {
         _ = NSApplication.shared
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent(".test-workspaces/Pointer-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("copied-course"), withIntermediateDirectories: true)
         for name in ["Alpha", "Beta", "Delta", "Gamma"] { try Data("# \(name)\n".utf8).write(to: root.appendingPathComponent("copied-course/\(name).md")) }
+        for index in 0..<extraNotes {
+            try Data("Autoscroll fixture".utf8).write(to: root.appendingPathComponent("copied-course/Row \(index).md"))
+        }
         try JSONSerialization.data(withJSONObject: ["originalRoot": root.appendingPathComponent("original").path]).write(to: root.appendingPathComponent("original-hashes.json"))
         let model = Workbench(workspaceRoot: root)
         XCTAssertNil(model.errorText)
@@ -171,6 +174,72 @@ final class LibraryPointerTests: XCTestCase {
         XCTAssertTrue(sidebar.send(.leftMouseUp, try sidebar.point(.note("Archive/Old.md")))); sidebar.settle()
         XCTAssertNil(model.errorText)
         XCTAssertTrue(model.libraryFiles.contains("Archive/Beta.md"))
+    }
+
+    @MainActor func testSpringHoverExpandsOnlyValidContainer() throws {
+        let sidebar = try sidebar()
+        let folder = NotebookSidebarSelection.folder("Archive")
+        try sidebar.drag(folder, to: folder, release: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.72))
+        XCTAssertFalse(sidebar.model.sidebarExpanded.contains(folder))
+        XCTAssertNil(sidebar.model.libraryExpandRequest)
+        XCTAssertTrue(sidebar.send(.leftMouseUp, try sidebar.point(folder)))
+
+        try sidebar.drag(.note("Alpha.md"), to: folder, release: false)
+        let deadline = Date().addingTimeInterval(1.5)
+        while !sidebar.model.sidebarExpanded.contains(folder), deadline.timeIntervalSinceNow > 0 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        sidebar.settle()
+        XCTAssertTrue(sidebar.model.sidebarExpanded.contains(folder))
+        XCTAssertEqual(sidebar.bridge.press?.destination?.directory, "Archive")
+        XCTAssertTrue(sidebar.send(.leftMouseUp, try sidebar.point(folder)))
+        sidebar.settle()
+        XCTAssertEqual(try sidebar.model.workspace?.readNote("Archive/Alpha.md"), "# Alpha\n")
+    }
+
+    @MainActor func testDraggingAtVisibleEdgeScrollsWhilePointerRests() throws {
+        let sidebar = try sidebar(extraNotes: 44)
+        let scroll = try XCTUnwrap(sidebar.outline.enclosingScrollView)
+        let before = scroll.contentView.bounds.minY
+        let start = try sidebar.point(.note("Alpha.md"))
+        let viewport = sidebar.outline.visibleRect
+        let edge = sidebar.outline.convert(NSPoint(x: viewport.midX, y: viewport.maxY - 5), to: nil)
+        XCTAssertTrue(sidebar.send(.leftMouseDown, start))
+        XCTAssertTrue(sidebar.send(.leftMouseDragged, edge))
+        sidebar.settle()
+        XCTAssertGreaterThan(scroll.contentView.bounds.minY, before)
+        sidebar.bridge.cancelPointer()
+        XCTAssertEqual(try sidebar.model.workspace?.readNote("Alpha.md"), "# Alpha\n")
+    }
+
+    @MainActor func testMarqueePreviewsWithoutOpeningCrossedNote() throws {
+        let sidebar = try sidebar()
+        try sidebar.click(.note("Beta.md"))
+        let start = try sidebar.blank(.note("Alpha.md"))
+        let end = NSPoint(x: start.x + 8, y: start.y)
+        XCTAssertTrue(sidebar.send(.leftMouseDown, start))
+        XCTAssertTrue(sidebar.send(.leftMouseDragged, end))
+        XCTAssertEqual(sidebar.bridge.selectionOverlay?.sweptRows, IndexSet(integer: try sidebar.row(.note("Alpha.md"))))
+        XCTAssertEqual(sidebar.model.selectedNote, "Beta.md")
+        XCTAssertEqual(sidebar.model.librarySelections, [.note("Beta.md")])
+        sidebar.bridge.cancelPointer()
+        XCTAssertNil(sidebar.bridge.selectionOverlay?.sweptRows)
+        XCTAssertEqual(sidebar.model.selectedNote, "Beta.md")
+    }
+
+    @MainActor func testFolderAndSelectedChildDoNotHighlightSameParent() throws {
+        let sidebar = try sidebar()
+        let folder = NotebookSidebarSelection.folder("Archive")
+        sidebar.model.libraryExpandRequest = folder
+        sidebar.settle()
+        sidebar.model.selectLibraryGroup([folder, .note("Archive/Old.md")])
+        sidebar.settle()
+        try sidebar.drag(folder, to: .notebook("derecho"), release: false)
+        XCTAssertNil(sidebar.bridge.press?.destination)
+        XCTAssertNil(sidebar.bridge.selectionOverlay?.dropRows)
+        XCTAssertTrue(sidebar.send(.leftMouseUp, try sidebar.point(.notebook("derecho"))))
+        XCTAssertEqual(try sidebar.model.workspace?.readNote("Archive/Old.md"), "Old")
     }
 
     @MainActor func testDraggingBesideNamesSweepsSelectionThatThenMovesTogether() throws {

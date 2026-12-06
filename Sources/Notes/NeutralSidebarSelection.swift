@@ -25,6 +25,10 @@ struct NeutralSidebarSelection: NSViewRepresentable {
         private(set) var selectionOverlay: SelectionOverlay?
         private var pointerMonitor: Any?
         private var styleObservation: NSKeyValueObservation?
+        private let neutralSelection = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor.labelColor.withAlphaComponent(0.09) : NSColor.black.withAlphaComponent(0.13)
+        }
         // Pointer state, driven by the library pointer extension.
         var pointer = NotebookPointerReorder()
         var press: LibraryPointerPress?
@@ -32,6 +36,7 @@ struct NeutralSidebarSelection: NSViewRepresentable {
         var dragChip: NSView?
         var dragTimer: Timer?
         var lastDrag: NSEvent?
+        var dragNotebookHeaders: [NotebookPointerReorder.Header] = []
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); connect() }
         func connect() {
             if table == nil {
@@ -46,7 +51,7 @@ struct NeutralSidebarSelection: NSViewRepresentable {
                 }
             }
             guard let table else { return }
-            table.selectionHighlightStyle = .none
+            if table.selectionHighlightStyle != .none { table.selectionHighlightStyle = .none }
             if styleObservation == nil {
                 // SwiftUI restores the native source-list highlight when it re-renders the List
                 // (hovering any control triggers that), which flashes over our overlay.
@@ -55,8 +60,8 @@ struct NeutralSidebarSelection: NSViewRepresentable {
                 }
             }
             if let outline = table as? NSOutlineView {
-                outline.indentationPerLevel = 18
-                outline.indentationMarkerFollowsCell = true
+                if outline.indentationPerLevel != 18 { outline.indentationPerLevel = 18 }
+                if !outline.indentationMarkerFollowsCell { outline.indentationMarkerFollowsCell = true }
             }
             if selectionOverlay?.superview !== table {
                 selectionOverlay?.removeFromSuperview()
@@ -69,7 +74,7 @@ struct NeutralSidebarSelection: NSViewRepresentable {
                 table.enclosingScrollView?.contentView.postsBoundsChangedNotifications = true
             }
             if monitor == nil {
-                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel]) { [weak self] event in
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
                     MainActor.assumeIsolated {
                         guard let self, let table = self.table else { return }
                         if event.type == .leftMouseDown || event.type == .rightMouseDown {
@@ -97,6 +102,10 @@ struct NeutralSidebarSelection: NSViewRepresentable {
                 for (name, object) in watched where object != nil {
                     observers.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
                         MainActor.assumeIsolated {
+                            if name == NSView.boundsDidChangeNotification {
+                                self?.selectionOverlay?.invalidateVisibleRows()
+                                return
+                            }
                             if name == NSWindow.didResignKeyNotification { self?.cancelPointer() }
                             self?.refresh()
                         }
@@ -117,15 +126,11 @@ struct NeutralSidebarSelection: NSViewRepresentable {
             guard let overlay = selectionOverlay else { return }
             // One stable drawing surface survives native row reuse and live resizing.
             // Avoid assigning animated row backgrounds after every SwiftUI layout.
-            overlay.frame = table.bounds
+            if overlay.frame != table.bounds { overlay.frame = table.bounds }
             overlay.lineColor = accent
             overlay.selectionColor = sidebarFocused && table.window?.isKeyWindow == true
-                ? accent.withAlphaComponent(0.28) : NSColor(name: nil) { appearance in
-                    // Matches the system's neutral source-list selection grey in each appearance.
-                    appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                        ? NSColor.labelColor.withAlphaComponent(0.09) : NSColor.black.withAlphaComponent(0.13)
-                }
-            overlay.needsDisplay = true
+                ? accent.withAlphaComponent(0.28) : neutralSelection
+            overlay.invalidateVisibleRows()
         }
         func disconnect() {
             if let monitor { NSEvent.removeMonitor(monitor) }
@@ -140,25 +145,32 @@ struct NeutralSidebarSelection: NSViewRepresentable {
     }
     final class SelectionOverlay: NSView {
         weak var table: NSTableView?
-        var insertionY: CGFloat? { didSet { needsDisplay = true } }
+        var insertionY: CGFloat? { didSet { if insertionY != oldValue { invalidateVisibleRows() } } }
         /// The row under a press that is not selected yet.
-        var pressedRow: Int? { didSet { if pressedRow != oldValue { needsDisplay = true } } }
+        var pressedRow: Int? { didSet { if pressedRow != oldValue { invalidateVisibleRows() } } }
         /// The folder or notebook rows that would receive the dragged items.
         /// The rectangle swept while selecting rows by dragging.
-        var marquee: NSRect? { didSet { if marquee != oldValue { needsDisplay = true } } }
-        var dropRows: ClosedRange<Int>? { didSet { if dropRows != oldValue { needsDisplay = true } } }
+        var marquee: NSRect? { didSet { if marquee != oldValue { invalidateVisibleRows() } } }
+        var dropRows: ClosedRange<Int>? { didSet { if dropRows != oldValue { invalidateVisibleRows() } } }
+        var sweptRows: IndexSet? { didSet { if sweptRows != oldValue { invalidateVisibleRows() } } }
         var lineColor = NSColor.controlAccentColor
         var selectionColor = NSColor.labelColor.withAlphaComponent(0.09)
         init(table: NSTableView) { self.table = table; super.init(frame: .zero) }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            invalidateVisibleRows()
+        }
+        func invalidateVisibleRows() { setNeedsDisplay(visibleRect) }
         func selectionRect(forRow index: Int) -> NSRect {
             guard let table else { return .zero }
             return convert(table.rect(ofRow: index), from: table).insetBy(dx: 8, dy: 1)
         }
         override func draw(_ dirtyRect: NSRect) {
             guard let table else { return }
+            let selectedRows = sweptRows ?? table.selectedRowIndexes
             if let y = insertionY {
                 lineColor.setFill()
                 NSBezierPath(roundedRect: NSRect(x: 8, y: y - 1, width: max(0, bounds.width - 16), height: 2), xRadius: 1, yRadius: 1).fill()
@@ -171,14 +183,19 @@ struct NeutralSidebarSelection: NSViewRepresentable {
                 let border = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: 6.25, yRadius: 6.25)
                 border.lineWidth = 1.5; border.stroke()
             }
-            if let row = pressedRow, row < table.numberOfRows, !table.isRowSelected(row) {
+            if let row = pressedRow, row < table.numberOfRows, !selectedRows.contains(row) {
                 NSColor.labelColor.withAlphaComponent(0.07).setFill()
                 NSBezierPath(roundedRect: selectionRect(forRow: row), xRadius: 7, yRadius: 7).fill()
             }
-            selectionColor.setFill()
-            for index in table.selectedRowIndexes where index < table.numberOfRows {
-                let rect = selectionRect(forRow: index)
-                if rect.intersects(dirtyRect) { NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).fill() }
+            let rows = table.rows(in: table.convert(dirtyRect, from: self))
+            if rows.location != NSNotFound && rows.length > 0 {
+                selectionColor.setFill()
+                for range in selectedRows.rangeView(of: rows.location..<NSMaxRange(rows)) {
+                    for index in range {
+                        let rect = selectionRect(forRow: index)
+                        if rect.intersects(dirtyRect) { NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).fill() }
+                    }
+                }
             }
             if let marquee {
                 let rect = convert(marquee, from: table).insetBy(dx: 0.5, dy: 0.5)

@@ -242,20 +242,26 @@ struct NotebookChangedFiles: View {
     @State private var expanded: Set<String> = []
     private final class Diff: NSObject {
         let lines: [DiffLine]
-        init(_ lines: [DiffLine]) { self.lines = lines }
+        let added: Int
+        let removed: Int
+        init(_ lines: [DiffLine]) {
+            self.lines = lines
+            added = lines.reduce(0) { count, line in count + (line.prefix == "+" ? 1 : 0) }
+            removed = lines.count - added
+        }
     }
     private static let diffs: NSCache<NSString, Diff> = { let cache = NSCache<NSString, Diff>(); cache.countLimit = 200; return cache }()
     /// A checkpoint never changes, so its diff is read from disk once rather
     /// than every time the conversation redraws.
-    private func lines(_ path: String) -> [DiffLine] {
-        guard let checkpoint = message.checkpointID else { return [] }
+    private func diff(for path: String) -> Diff {
+        guard let checkpoint = message.checkpointID else { return Diff([]) }
         let root: String = assistant.store.workspace.root.path
         let notebookID: String = model.currentNotebook.id
         let key = [root, notebookID, checkpoint, path].joined(separator: "\u{0}") as NSString
-        if let cached = Self.diffs.object(forKey: key) { return cached.lines }
-        let lines = readLines(path)
-        Self.diffs.setObject(Diff(lines), forKey: key)
-        return lines
+        if let cached = Self.diffs.object(forKey: key) { return cached }
+        let diff = Diff(readLines(path))
+        Self.diffs.setObject(diff, forKey: key)
+        return diff
     }
     private func readLines(_ path: String) -> [DiffLine] {
         let timeline = assistant.store.timeline(model.currentNotebook.id)
@@ -267,21 +273,21 @@ struct NotebookChangedFiles: View {
     var body: some View {
         VStack(spacing: 0) {
             ForEach(message.files, id: \.self) { path in
-                let diff = lines(path)
+                let diff = self.diff(for: path)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         Button { model.openNote(path) } label: { Label(path, systemImage: "doc.text").lineLimit(1) }
                             .buttonStyle(.plain).disabled(!model.notes.contains(path))
                         Spacer(minLength: 4)
-                        Text("+\(diff.filter { $0.prefix == "+" }.count)").foregroundStyle(.green)
-                        Text("−\(diff.filter { $0.prefix == "−" }.count)").foregroundStyle(.red)
+                        Text("+\(diff.added)").foregroundStyle(.green)
+                        Text("−\(diff.removed)").foregroundStyle(.red)
                         Button { if expanded.contains(path) { expanded.remove(path) } else { expanded.insert(path) } } label: { Image(systemName: expanded.contains(path) ? "chevron.up" : "chevron.down") }
                             .buttonStyle(.plain).accessibilityLabel("Ver cambios: \(path)")
                     }.font(.callout)
                     if expanded.contains(path) {
                         ScrollView([.horizontal, .vertical]) {
                             VStack(alignment: .leading, spacing: 3) {
-                                ForEach(diff) { line in Text(line.prefix + " " + line.text).foregroundStyle(line.prefix == "+" ? Color.green : Color.red) }
+                                ForEach(diff.lines) { line in Text(line.prefix + " " + line.text).foregroundStyle(line.prefix == "+" ? Color.green : Color.red) }
                             }.font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                         }.frame(maxHeight: 180)
                     }

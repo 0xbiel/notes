@@ -1,7 +1,63 @@
+import Darwin
 import SwiftUI
 import LectureCore
 
+struct OpenNoteSnapshot {
+    struct FileVersion: Equatable {
+        private let device: dev_t
+        private let inode: ino_t
+        private let size: off_t
+        private let modified: timespec
+        private let changed: timespec
+
+        init?(_ url: URL) {
+            var file = stat()
+            guard lstat(url.path, &file) == 0, file.st_mode & S_IFMT == S_IFREG, file.st_nlink == 1 else { return nil }
+            device = file.st_dev
+            inode = file.st_ino
+            size = file.st_size
+            modified = file.st_mtimespec
+            changed = file.st_ctimespec
+        }
+
+        static func == (left: Self, right: Self) -> Bool {
+            left.device == right.device && left.inode == right.inode && left.size == right.size &&
+                left.modified.tv_sec == right.modified.tv_sec && left.modified.tv_nsec == right.modified.tv_nsec &&
+                left.changed.tv_sec == right.changed.tv_sec && left.changed.tv_nsec == right.changed.tv_nsec
+        }
+    }
+
+    let version: FileVersion
+    let text: String
+    let mightContainImages: Bool
+
+    static func hasImageSyntax(_ text: String) -> Bool {
+        text.range(of: "![", options: .literal) != nil
+    }
+}
+
 @MainActor extension Workbench {
+    func readNoteForOpening(_ path: String, in workspace: SafeWorkspace) throws -> (text: String, mightContainImages: Bool, reused: Bool) {
+        let url = try workspace.noteURL(path)
+        let version = OpenNoteSnapshot.FileVersion(url)
+        if let snapshot = openNoteSnapshots[path], snapshot.version == version {
+            return (snapshot.text, snapshot.mightContainImages, true)
+        }
+        do {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let mightContainImages = OpenNoteSnapshot.hasImageSyntax(text)
+            if let version, version == OpenNoteSnapshot.FileVersion(url) {
+                openNoteSnapshots[path] = OpenNoteSnapshot(version: version, text: text, mightContainImages: mightContainImages)
+            } else {
+                openNoteSnapshots[path] = nil
+            }
+            return (text, mightContainImages, false)
+        } catch {
+            openNoteSnapshots[path] = nil
+            throw error
+        }
+    }
+
     func persistDocumentWorkspace() {
         do { try workspace?.writeStorage("document-workspace.json", data: JSONEncoder().encode(documentWorkspace)) }
         catch { errorText = error.localizedDescription }
@@ -16,8 +72,9 @@ import LectureCore
             restored.retainPaths(Set(libraryFiles.filter { projects?.owner(of: $0)?.archivedAt == nil }))
             documentWorkspace = restored
             // Load every visible Markdown buffer before mounting its editor.
-            for document in restored.documents where document.path.hasSuffix(".md") {
-                let disk = try workspace.readNote(document.path)
+            let visible = Set(restored.visibleIDs)
+            for document in restored.documents where visible.contains(document.id) && document.path.hasSuffix(".md") {
+                let disk = try readNoteForOpening(document.path, in: workspace).text
                 if !hasDraft(for: document.path) { drafts[document.path] = disk; bases[document.path] = disk }
             }
             synchronizeWorkspaceSelection()
@@ -26,25 +83,28 @@ import LectureCore
 
     func trackWorkspaceDocument(_ path: String) {
         guard !selectingWorkspaceTab else { return }
-        documentWorkspace.open(path)
+        if documentWorkspace.focused?.path != path { documentWorkspace.open(path) }
         selectingWorkspaceTab = true
-        layout = documentWorkspace.focused?.mode ?? "preview"
+        let mode = documentWorkspace.focused?.mode ?? "preview"
+        if layout != mode { layout = mode }
         selectingWorkspaceTab = false
-        showPreferences = false
+        if showPreferences { showPreferences = false }
     }
 
     func selectWorkspaceTab(_ id: String) {
-        guard documentWorkspace.focusedID != id || selectedLibraryPath != documentWorkspace.focused?.path else { return }
+        guard let document = documentWorkspace.documents.first(where: { $0.id == id }),
+              documentWorkspace.focusedID != id || selectedLibraryPath != document.path,
+              prepareMarkdownDraftForTabSwitch(to: document.path) else { return }
         documentWorkspace.select(id)
-        synchronizeWorkspaceSelection()
+        synchronizeWorkspaceSelection(savePreviousDraft: false)
     }
 
-    func synchronizeWorkspaceSelection() {
+    func synchronizeWorkspaceSelection(savePreviousDraft: Bool = true) {
         guard let document = documentWorkspace.focused else { openNotebook(selectedNotebookID); return }
         selectingWorkspaceTab = true
         defer { selectingWorkspaceTab = false }
-        openLibraryFile(document.path)
-        layout = document.mode
+        openLibraryFile(document.path, savePreviousDraft: savePreviousDraft)
+        if layout != document.mode { layout = document.mode }
     }
 
     func splitWorkspace(_ axis: DocumentSplitAxis, path: String? = nil, before: Bool = false) {
@@ -69,11 +129,15 @@ import LectureCore
             guard !controller.dirty else { return }
         }
         documentWorkspace.close(id)
+        if !documentWorkspace.documents.contains(where: { $0.path == document.path }) {
+            openNoteSnapshots[document.path] = nil
+        }
         synchronizeWorkspaceSelection()
     }
 
     func expandWorkspacePane(_ id: String) {
         selectWorkspaceTab(id)
+        guard documentWorkspace.focusedID == id, selectedLibraryPath == documentWorkspace.focused?.path else { return }
         documentWorkspace.toggleExpanded(id)
     }
 

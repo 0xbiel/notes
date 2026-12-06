@@ -73,6 +73,67 @@ final class MarkdownHTMLViewTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(measurements, 1)
     }
 
+    @MainActor func testManyEmbeddedBlocksFinishLayingOutBeyondTheViewport() async throws {
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 720, height: 380)
+        let view = MarkdownTextView(frame: frame)
+        let scroll = MarkdownScrollView(frame: frame)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = scroll
+        scroll.documentView = view
+        defer { view.renderedHTML.forEach { $0.view.stop() }; window.close() }
+
+        let source = "# Preview\n\n" + (1...12).map { index in
+            "<section style=\"height:150px\"><p>Invented entry \(index)</p></section>"
+        }.joined(separator: "\n\n") + "\n\nThe end."
+        view.string = source
+        view.liveEditing = false
+        view.isEditable = false
+        view.renderMarkdown()
+        XCTAssertEqual(view.renderedHTML.count, 12)
+        XCTAssertTrue(view.renderedHTML.allSatisfy { $0.view.isHidden })
+
+        try await waitFor { view.renderedHTML.allSatisfy { $0.view.hasMeasuredContent && !$0.view.isHidden } }
+        XCTAssertEqual(view.string, source)
+        var previousBottom = CGFloat.zero
+        for render in view.renderedHTML {
+            XCTAssertGreaterThanOrEqual(render.view.frame.minY + 1, previousBottom)
+            XCTAssertGreaterThan(render.view.frame.height, 120)
+            previousBottom = render.view.frame.maxY
+        }
+        XCTAssertGreaterThan(previousBottom, scroll.contentView.bounds.maxY, "Offscreen embeds must also finish")
+    }
+
+    @MainActor func testOpeningPreviewPreservesSpacingAfterLeadingHTMLSupport() throws {
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 900, height: 650)
+        let scroll = MarkdownScrollView(frame: frame)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = scroll
+        scroll.layoutSubtreeIfNeeded()
+        defer { window.close() }
+
+        let style = String(repeating: ".example {}\n", count: 22)
+        let source = "<!-- Hidden -->\n<style>\n" + style
+            + "</style>\n\nFirst visible Markdown line.\n\n<section><p>Embedded</p></section>\n\n# Final heading.\n"
+        let coordinator = LiveMarkdownEditor.Coordinator()
+        coordinator.update(LiveMarkdownEditor(documentID: "preview", text: source, editing: false,
+            onChange: { _ in }, onLink: { _ in }), scroll: scroll)
+        scroll.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap(coordinator.editors["preview"])
+        defer { editor.renderedHTML.forEach { $0.view.stop() } }
+        let layout = try XCTUnwrap(editor.layoutManager)
+        let container = try XCTUnwrap(editor.textContainer)
+        layout.ensureLayout(for: container)
+        let separator = (source as NSString).range(of: "</style>\n\n")
+        let glyph = layout.glyphIndexForCharacter(at: NSMaxRange(separator) - 1)
+        XCTAssertLessThan(layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).height, 1)
+        XCTAssertEqual(editor.string, source)
+    }
+
     @MainActor func testHTMLBlocksReserveSpaceBeforeInteractionAndAfterPaneResize() async throws {
         _ = NSApplication.shared
         let source: String

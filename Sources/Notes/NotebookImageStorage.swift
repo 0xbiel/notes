@@ -13,6 +13,7 @@ enum NotebookImageStorage {
     }
     static let pattern = try! NSRegularExpression(pattern: #"!\[[^\]\n]*\]\(([^\n)]+)\)"#)
     static func references(_ text: String, note: String, workspace: SafeWorkspace) -> [(range: NSRange, path: String)] {
+        guard text.utf8.contains(UInt8(ascii: "!")) else { return [] }
         let source = text as NSString
         let directory = workspace.courseRoot.appendingPathComponent(note).deletingLastPathComponent()
         return pattern.matches(in: text, range: NSRange(location: 0, length: source.length)).compactMap { match in

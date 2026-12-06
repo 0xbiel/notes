@@ -2,27 +2,35 @@ import SwiftUI
 import LectureCore
 
 struct DocumentWorkspaceView: View {
+    private struct PanePlacement: Equatable {
+        let frame: CGRect
+        let bottomInset: CGFloat
+    }
+
     @ObservedObject var model: Workbench
     var leadingInset: CGFloat = 0
     @State private var resizing: [String: Double] = [:]
     @State private var composerHeight: CGFloat = 130
     @State private var quizFooterHeights: [String: CGFloat] = [:]
+    @State private var mountedDocumentIDs: Set<String> = []
+    @State private var lastVisiblePlacements: [String: PanePlacement] = [:]
     @StateObject private var composerRegion = DocumentComposerRegion()
 
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geometry in
-                let frames = DocumentPaneFrames(root: model.documentWorkspace.root, bounds: CGRect(origin: .zero, size: geometry.size), resizing: resizing)
+                let viewport = CGRect(origin: .zero, size: geometry.size)
+                let frames = DocumentPaneFrames(root: model.documentWorkspace.root, bounds: viewport, resizing: resizing)
                 let expanded = model.documentWorkspace.expandedID
                 let footerInset = bottomFooterInset(frames: frames, height: geometry.size.height)
+                let visibleFrames = expanded.map { frames.panes[$0] == nil ? [:] : [$0: viewport] } ?? frames.panes
+                let placements = visiblePlacements(frames: visibleFrames, height: viewport.height, footerInset: footerInset)
                 ZStack(alignment: .topLeading) {
-                    ForEach(model.documentWorkspace.documents) { document in
-                        let visible = frames.panes[document.id] != nil && (expanded == nil || expanded == document.id)
-                        let frame = expanded == document.id ? CGRect(origin: .zero, size: geometry.size) : frames.panes[document.id] ?? CGRect(origin: .zero, size: geometry.size)
-                        let bottomPane = expanded == document.id || frame.maxY >= geometry.size.height - 1
-                        let bottomInset = model.showsDocumentComposer && bottomPane
-                            ? composerHeight + (NotebookPracticeTest.isPracticeTest(document.path) ? 0 : footerInset) : 0
-                        DocumentPaneView(model: model, document: document, visible: visible, bottomInset: bottomInset,
+                    ForEach(model.documentWorkspace.documents.filter { frames.panes[$0.id] != nil || mountedDocumentIDs.contains($0.id) }) { document in
+                        let visible = placements[document.id] != nil
+                        let placement = placements[document.id] ?? lastVisiblePlacements[document.id]
+                        let frame = placement?.frame ?? frames.panes[document.id] ?? viewport
+                        DocumentPaneView(model: model, document: document, visible: visible, bottomInset: placement?.bottomInset ?? 0,
                                          leadingInset: frame.minX == 0 && frame.minY == 0 ? leadingInset : 0, composerRegion: composerRegion,
                                          onFooterHeight: { quizFooterHeights[document.id] = $0 })
                             .frame(width: max(0, frame.width), height: max(0, frame.height))
@@ -58,6 +66,10 @@ struct DocumentWorkspaceView: View {
                     }
                 }
                 .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                .onChange(of: placements, initial: true) { _, visible in
+                    let retained = lastVisiblePlacements.merging(visible, uniquingKeysWith: { _, latest in latest })
+                    if retained != lastVisiblePlacements { lastVisiblePlacements = retained }
+                }
                 .coordinateSpace(name: "document-panes")
                 .overlay(alignment: .bottom) {
                     if model.showsDocumentComposer, let assistant = model.assistant {
@@ -70,8 +82,30 @@ struct DocumentWorkspaceView: View {
                 }
             }
         }
+        .onChange(of: model.documentWorkspace, initial: true) { _, workspace in
+            let documents = Set(workspace.documents.map(\.id))
+            var mounted = mountedDocumentIDs.intersection(documents)
+            mounted.formUnion(workspace.visibleIDs)
+            if mounted != mountedDocumentIDs {
+                mountedDocumentIDs = mounted
+                let retained = lastVisiblePlacements.filter { documents.contains($0.key) }
+                if retained != lastVisiblePlacements { lastVisiblePlacements = retained }
+            }
+        }
         .accessibilityIdentifier("workspace.documents")
         .background(DocumentPaneCloseShortcut(model: model))
+    }
+
+    private func visiblePlacements(frames: [String: CGRect], height: CGFloat, footerInset: CGFloat) -> [String: PanePlacement] {
+        var placements: [String: PanePlacement] = [:]
+        let showsComposer = model.showsDocumentComposer
+        for document in model.documentWorkspace.documents {
+            guard let frame = frames[document.id] else { continue }
+            let inset = showsComposer && frame.maxY >= height - 1
+                ? composerHeight + (NotebookPracticeTest.isPracticeTest(document.path) ? 0 : footerInset) : 0
+            placements[document.id] = PanePlacement(frame: frame, bottomInset: inset)
+        }
+        return placements
     }
 
     private func bottomFooterInset(frames: DocumentPaneFrames, height: CGFloat) -> CGFloat {
@@ -198,17 +232,12 @@ private struct WorkspaceDocumentContent: View {
     var body: some View {
         Group {
             if path.hasSuffix(".md") {
-                LiveMarkdownEditor(documentID: path, text: model.drafts[path] ?? "", editing: document.mode == "edit",
-                    heading: model.documentWorkspace.focusedID == document.id ? model.previewHeading : nil, bottomInset: bottomInset,
+                WorkspaceMarkdownContent(model: model, document: document, text: model.drafts[path] ?? "",
+                    heading: model.documentWorkspace.focusedID == document.id ? model.previewHeading : nil,
+                    bottomInset: bottomInset,
                     imageDirectory: model.workspace?.courseRoot.appendingPathComponent(path).deletingLastPathComponent(),
-                    imageRoot: model.workspace?.courseRoot.appendingPathComponent(notebook.rootPrefix),
-                    importImage: { data, ext in
-                        model.selectWorkspaceTab(document.id)
-                        return try model.importDocumentImage(data, fileExtension: ext, note: path)
-                    },
-                    onChange: { model.changeDraft($0, for: path) },
-                    onLink: { model.selectWorkspaceTab(document.id); _ = model.openWikilink($0) },
-                    onTaskToggle: { _ in if document.mode == "preview" { model.saveDraft(named: path) } })
+                    imageRoot: model.workspace?.courseRoot.appendingPathComponent(notebook.rootPrefix))
+                    .equatable()
             } else if let workspace = model.workspace {
                 if LaTeXDocument.isSource(path), let controller = try? model.latexController(path) {
                     LaTeXEditor(controller: controller, bottomInset: bottomInset)
@@ -234,6 +263,34 @@ private struct WorkspaceDocumentContent: View {
                 }
             }
         }.id(path)
+    }
+}
+
+private struct WorkspaceMarkdownContent: View, Equatable {
+    let model: Workbench
+    let document: WorkspaceDocument
+    let text: String
+    let heading: String?
+    let bottomInset: CGFloat
+    let imageDirectory: URL?
+    let imageRoot: URL?
+
+    nonisolated static func == (left: Self, right: Self) -> Bool {
+        left.model === right.model && left.document == right.document && left.heading == right.heading &&
+            left.bottomInset == right.bottomInset && left.imageDirectory == right.imageDirectory &&
+            left.imageRoot == right.imageRoot && left.text == right.text
+    }
+
+    var body: some View {
+        LiveMarkdownEditor(documentID: document.path, text: text, editing: document.mode == "edit",
+            heading: heading, bottomInset: bottomInset, imageDirectory: imageDirectory, imageRoot: imageRoot,
+            importImage: { data, ext in
+                model.selectWorkspaceTab(document.id)
+                return try model.importDocumentImage(data, fileExtension: ext, note: document.path)
+            },
+            onChange: { model.changeDraft($0, for: document.path) },
+            onLink: { model.selectWorkspaceTab(document.id); _ = model.openWikilink($0) },
+            onTaskToggle: { _ in if document.mode == "preview" { model.saveDraft(named: document.path) } })
     }
 }
 

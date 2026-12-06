@@ -146,7 +146,17 @@ public struct SessionDocument: Codable, Identifiable, Sendable {
 }
 
 public func digest(_ data: Data) -> String {
-    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    let hash = SHA256.hash(data: data)
+    let digits = Array("0123456789abcdef".utf8)
+    return String(unsafeUninitializedCapacity: SHA256Digest.byteCount * 2) { buffer in
+        var index = 0
+        for byte in hash {
+            buffer[index] = digits[Int(byte >> 4)]
+            buffer[index + 1] = digits[Int(byte & 0x0f)]
+            index += 2
+        }
+        return index
+    }
 }
 
 public func timestamp(_ seconds: Double) -> String {

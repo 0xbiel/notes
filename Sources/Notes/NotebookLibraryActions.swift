@@ -30,12 +30,12 @@ extension Workbench {
         selectedFolder ?? selectedLibraryPath.map { $0.components(separatedBy: "/").dropLast().joined(separator: "/") } ?? currentNotebook.rootPrefix
     }
     func fileNames(in notebook: Notebook) -> [String] { libraryFiles.filter { projects?.owner(of: $0)?.id == notebook.id && !NotebookImageStorage.managed($0) } }
-    func openLibraryFile(_ path: String) {
-        if path.hasSuffix(".md") { openNote(path); return }
+    func openLibraryFile(_ path: String, savePreviousDraft: Bool = true) {
+        if path.hasSuffix(".md") { openNote(path, savePreviousDraft: savePreviousDraft); return }
         guard let projects, let notebook = projects.owner(of: path), notebook.archivedAt == nil else { return }
         perform {
             try NotebookFileLibrary(projects: projects).validate(path, notebookID: notebook.id)
-            if let selectedNote { saveDraft(named: selectedNote) }
+            if savePreviousDraft, let selectedNote { saveDraft(named: selectedNote) }
             librarySelections = [.note(path)]
             selectedNote = nil; selectedFile = path; selectedFolder = nil; selectedNotebookID = notebook.id; showPreferences = false
             trackWorkspaceDocument(path)
@@ -244,9 +244,7 @@ extension Workbench {
         } catch { throw error }
     }
     func refreshCreationLocations() throws {
-        guard let workspace else { throw ReplayError.missingWorkspace }
-        folders = try workspace.folderNames()
-        libraryFiles = try workspace.fileNames()
+        try refreshLibraryContents()
     }
     private func validatedRename(_ name: String) throws -> String {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -331,18 +329,25 @@ extension Workbench {
     /// False when a drop would leave everything in place or put a folder inside itself.
     func libraryMoveIsUseful(_ items: Set<NotebookSidebarSelection>, into directory: String) -> Bool {
         var useful = false
-        for item in items {
-            let path: String
-            switch item {
-            case .notebook: continue
-            case .note(let value): path = value
-            case .folder(let value):
-                if directory == value || directory.hasPrefix(value + "/") { return false }
-                path = value
-            }
-            if path.components(separatedBy: "/").dropLast().joined(separator: "/") != directory { useful = true }
+        for root in libraryMoveRoots(items) {
+            if root.folder && (directory == root.path || directory.hasPrefix(root.path + "/")) { return false }
+            if root.path.components(separatedBy: "/").dropLast().joined(separator: "/") != directory { useful = true }
         }
         return useful
+    }
+
+    private func libraryMoveRoots(_ items: Set<NotebookSidebarSelection>) -> [(path: String, folder: Bool)] {
+        let folders = items.compactMap { if case .folder(let path) = $0 { return path }; return nil }
+        return items.compactMap { item in
+            let path: String, folder: Bool
+            switch item {
+            case .note(let value): path = value; folder = false
+            case .folder(let value): path = value; folder = true
+            case .notebook: return nil
+            }
+            guard !folders.contains(where: { path.hasPrefix($0 + "/") }) else { return nil }
+            return (path, folder)
+        }
     }
 
     func setLibrarySelections(_ values: Set<NotebookSidebarSelection>) {
@@ -370,16 +375,8 @@ extension Workbench {
         perform {
             let library = NotebookFileLibrary(projects: projects)
             try library.validate((destination.isEmpty ? "" : destination + "/") + "placeholder", notebookID: notebookID)
-            let selectedFolders = selection.compactMap { if case .folder(let path) = $0 { return path }; return nil }
             var roots: [(path: String, folder: Bool)] = []
-            for item in selection {
-                let path: String, folder: Bool
-                switch item {
-                case .note(let value): path = value; folder = false
-                case .folder(let value): path = value; folder = true
-                case .notebook: continue
-                }
-                if selectedFolders.contains(where: { path != $0 && path.hasPrefix($0 + "/") }) { continue }
+            for (path, folder) in libraryMoveRoots(selection) {
                 guard !folder || (destination != path && !destination.hasPrefix(path + "/")) else { throw ReplayError.unsafePath(destination) }
                 if path.components(separatedBy: "/").dropLast().joined(separator: "/") == destination { continue }
                 roots.append((path, folder))

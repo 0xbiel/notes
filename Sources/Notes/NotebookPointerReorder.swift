@@ -30,12 +30,13 @@ struct NotebookPointerReorder {
         dragging = dragging || hypot(point.x - origin.x, point.y - origin.y) >= 5
         target = nil
         insertionY = nil
-        guard dragging, inside, !headers.isEmpty else { return }
+        guard dragging, inside, let sourceIndex = headers.firstIndex(where: { $0.id == source }) else { return }
         // Descendants belong to their notebook; the next boundary is below its entire subtree.
         let index = headers.lastIndex(where: { point.y >= $0.rect.minY }) ?? 0
         let header = headers[index]
         let after = point.y >= header.rect.midY
-        guard header.id != source else { return }
+        let boundary = index + (after ? 1 : 0)
+        guard boundary != sourceIndex, boundary != sourceIndex + 1 else { return }
         target = (header.id, after)
         insertionY = after && index + 1 < headers.count ? headers[index + 1].rect.minY
             : (after ? (header.subtreeEnd ?? header.rect.maxY) : header.rect.minY)
