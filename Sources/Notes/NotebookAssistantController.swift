@@ -547,26 +547,25 @@ final class NotebookAssistantController: ObservableObject {
             let library = NotebookFileLibrary(projects: store)
             let libraryFiles = try store.workspace.fileNames().filter { store.owner(of: $0)?.id == notebook.id }
             let language = UserDefaults.standard.string(forKey: "notes.language") ?? "es"
-            var candidate = NotebookTextRequest(notebook: notebook, profile: value.profile, messages: value.chats[i].messages, currentDocument: document, texts: texts, language: language, libraryFiles: libraryFiles)
             // Native providers own their replacement context; only stateless
             // adapters use the local history-budget fallback.
-            candidate.conversationByteBudget = NotesProviderTransport.supportsNativeNotebookSession(configuration.provider) ? nil : value.chats[i].conversationByteBudget
-            candidate.chatID = chat.id
-            candidate.permission = queuedInput?.permission ?? permission
-            candidate.workingDirectory = store.workspace.courseRoot.appendingPathComponent(notebook.rootPrefix, isDirectory: true).path
+            let byteBudget = NotesProviderTransport.supportsNativeNotebookSession(configuration.provider) ? nil : value.chats[i].conversationByteBudget
+            let contextChatID = chat.id
+            let contextProfile = value.profile
+            let contextMessages = value.chats[i].messages
+            let contextPermission = queuedInput?.permission ?? permission
+            let workingDirectory = store.workspace.courseRoot.appendingPathComponent(notebook.rootPrefix, isDirectory: true).path
+            var sourceDigests: [String: String] = [:]
             for attachment in allAttachments where attachment.isImage || attachment.isPDF {
-                candidate.sourceDigests["attachment:" + attachment.id] = NotebookSourceImage.digest(try store.workspace.readStorage(attachment.storagePrefix + "/original"))
+                sourceDigests["attachment:" + attachment.id] = NotebookSourceImage.digest(try store.workspace.readStorage(attachment.storagePrefix + "/original"))
             }
-            candidate.webEnabled = queuedInput?.webEnabled ?? webEnabled
-            candidate.nativeWebSearch = configuration.provider.supportsNativeWebSearch
-            _ = try candidate.prompt()
+            let useWeb = queuedInput?.webEnabled ?? webEnabled
+            let nativeWebSearch = configuration.provider.supportsNativeWebSearch
             try save(value, id: notebook.id)
             let run = RunKey(notebookID: notebook.id, chatID: chat.id)
             runs[run] = RunState()
             report("Leyendo el cuaderno…", run: run)
             error = nil
-            var request = candidate
-            for path in request.documents.keys.sorted() { report("Leyendo · \(path)", run: run, detail: path, kind: .tool) }
             let generate = self.generate
             workers[run] = Task { [weak self] in
                 guard let self else { return }
@@ -576,6 +575,29 @@ final class NotebookAssistantController: ObservableObject {
                     self.advanceQueue(notebook, chatID: chat.id)
                 }
                 do {
+                    let preparation = Task.detached(priority: .userInitiated) { [sourceDigests] in
+                        try Task.checkCancellation()
+                        var request = NotebookTextRequest(notebook: notebook, profile: contextProfile, messages: contextMessages, currentDocument: document, texts: texts, language: language, libraryFiles: libraryFiles)
+                        request.conversationByteBudget = byteBudget
+                        request.chatID = contextChatID
+                        request.permission = contextPermission
+                        request.workingDirectory = workingDirectory
+                        request.sourceDigests = sourceDigests
+                        request.webEnabled = useWeb
+                        request.nativeWebSearch = nativeWebSearch
+                        try Task.checkCancellation()
+                        _ = try request.prompt()
+                        return request
+                    }
+                    var request = try await withTaskCancellationHandler {
+                        try await preparation.value
+                    } onCancel: {
+                        preparation.cancel()
+                    }
+                    try Task.checkCancellation()
+                    for path in request.documents.keys.sorted() {
+                        self.report("Leyendo · \(path)", run: run, detail: path, kind: .tool)
+                    }
                     var redundantRounds = 0
                     var automaticContinuationSent = false
                     var repairRounds = 0
