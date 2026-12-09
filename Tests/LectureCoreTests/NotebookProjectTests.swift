@@ -142,6 +142,24 @@ final class NotebookProjectTests: XCTestCase {
         XCTAssertEqual(try workspace.editableNames(), ["One.md", "Visible/Formula.tex", "Visible/Panel.ui.html"])
     }
 
+    func testFinderMetadataDoesNotSkipSiblingExportFolder() throws {
+        let (workspace, _, _) = try fixture()
+        let exports = "Visible/Exportaciones LaTeX"
+        try workspace.createFolder("Visible")
+        let directory = workspace.courseRoot.appendingPathComponent("Visible")
+        try Data().write(to: directory.appendingPathComponent(".DS_Store"))
+        try workspace.createNote(exports + "/Report.tex", text: "\\documentclass{article}")
+        try workspace.createAsset(exports + "/Report.pdf", data: Data("%PDF".utf8))
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent(".private"), withIntermediateDirectories: false)
+        try Data().write(to: directory.appendingPathComponent(".private/excluded.pdf"))
+
+        let contents = try workspace.libraryContents()
+        XCTAssertEqual(contents.folders, ["Visible", exports])
+        let expected = [exports + "/Report.pdf", exports + "/Report.tex", "One.md"].sorted()
+        XCTAssertEqual(contents.files, expected)
+        XCTAssertEqual(try workspace.fileNames(), expected)
+    }
+
     func testLibraryAndEditableListingsRejectFileLinks() throws {
         let (workspace, _, root) = try fixture()
         let fm = FileManager.default

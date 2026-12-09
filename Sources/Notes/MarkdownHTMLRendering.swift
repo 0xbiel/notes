@@ -96,6 +96,8 @@ struct RenderedMarkdownHTML {
     private let coordinator = NotebookHTMLSurface.Coordinator()
     private var loadedSource: String?
     private var pendingSource: String?
+    private var paper = false
+    private var embedded = true
     var hasPendingLoad: Bool { pendingSource != nil }
     private(set) var contentHeight: CGFloat = 24
     private(set) var hasMeasuredContent = false
@@ -128,7 +130,10 @@ struct RenderedMarkdownHTML {
         return view
     }
 
-    func configure(source: String, dark: Bool, accent: NSColor, defersInitialLoad: Bool = false) {
+    func configure(source: String, dark: Bool, accent: NSColor, defersInitialLoad: Bool = false,
+                   paper: Bool = false, embedded: Bool = true) {
+        self.paper = paper
+        self.embedded = embedded
         coordinator.theme = NotebookHTMLSurface.theme(dark: dark, accent: Color(nsColor: accent), bottomInset: 0)
         if loadedSource == source, let activeWebView {
             coordinator.updateTheme(activeWebView)
@@ -144,7 +149,7 @@ struct RenderedMarkdownHTML {
         loadedSource = source
         hasMeasuredContent = false
         isHidden = true
-        webView.loadHTMLString(NotebookCustomUI.document(source: source, theme: coordinator.theme, embedded: true), baseURL: nil)
+        webView.loadHTMLString(NotebookCustomUI.document(source: source, theme: coordinator.theme, embedded: embedded, paper: paper), baseURL: nil)
     }
 
     override func layout() {

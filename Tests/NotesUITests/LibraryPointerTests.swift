@@ -127,6 +127,24 @@ final class LibraryPointerTests: XCTestCase {
         XCTAssertEqual(model.librarySelections, [.note("Archive/Alpha.md"), .note("Archive/Gamma.md")])
     }
 
+    @MainActor func testExternalDropUsesTheSameExpandedContainerHighlight() throws {
+        let sidebar = try sidebar()
+        let folder = NotebookSidebarSelection.folder("Archive")
+        sidebar.model.libraryExpandRequest = folder
+        sidebar.settle()
+        try sidebar.drag(.note("Alpha.md"), to: folder, release: false)
+        let internalRows = try XCTUnwrap(sidebar.bridge.selectionOverlay?.dropRows)
+        XCTAssertGreaterThan(internalRows.count, 1)
+        sidebar.bridge.cancelPointer()
+
+        sidebar.bridge.externalDrop = folder
+        sidebar.bridge.refreshExternalDrop()
+        XCTAssertEqual(sidebar.bridge.selectionOverlay?.externalDropRows, internalRows)
+        sidebar.bridge.externalDrop = nil
+        sidebar.bridge.refreshExternalDrop()
+        XCTAssertNil(sidebar.bridge.selectionOverlay?.externalDropRows)
+    }
+
     @MainActor func testDraggingUnselectedRowMovesOnlyThatRowAndKeepsOpenDocument() throws {
         let sidebar = try sidebar(), model = sidebar.model
         try sidebar.click(.note("Alpha.md"))

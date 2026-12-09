@@ -392,8 +392,8 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         }
     }
     private func updateReadingInsets() {
-        let inset = readingWidth.horizontalInset(viewport: frame.width)
-        let size = NSSize(width: inset, height: 28)
+        let inset = paperHeight == nil ? readingWidth.horizontalInset(viewport: frame.width) : 0
+        let size = NSSize(width: inset, height: paperHeight == nil ? 28 : 0)
         if textContainerInset != size { textContainerInset = size }
     }
     var taskAccent = NSColor.controlAccentColor {
@@ -408,6 +408,23 @@ struct LiveMarkdownEditor: NSViewRepresentable {
     }
     var didToggleTask: (() -> Void)?
     var liveEditing = true
+    var paperHeight: CGFloat? {
+        didSet {
+            updateReadingInsets()
+            renderedSource = nil
+        }
+    }
+    private(set) var paperHeadingRanges: [NSRange] = []
+    var paperPages: [NSRect]?
+    override func knowsPageRange(_ range: NSRangePointer) -> Bool {
+        guard let paperPages else { return super.knowsPageRange(range) }
+        range.pointee = NSRange(location: 1, length: paperPages.count)
+        return true
+    }
+    override func rectForPage(_ page: Int) -> NSRect {
+        guard let paperPages else { return super.rectForPage(page) }
+        return paperPages.indices.contains(page - 1) ? paperPages[page - 1] : .zero
+    }
     var rendersEmbeddedHTML = true
     var savedScroll = NSPoint.zero
     var openLink: ((URL) -> Void)?
@@ -436,6 +453,7 @@ struct LiveMarkdownEditor: NSViewRepresentable {
     var imageRoot: URL? { didSet { if imageRoot != oldValue { renderedSource = nil } } }
     private(set) var renderedImages: [RenderedMarkdownImage] = []
     private(set) var renderedHTML: [RenderedMarkdownHTML] = []
+    var paperHTML: [Int: MarkdownPaperHTML] = [:]
     private var htmlSupportRanges: [NSRange] = []
     private var pendingHTMLHeights: Set<ObjectIdentifier> = []
     private var updatingHTMLHeights = false
@@ -621,11 +639,13 @@ struct LiveMarkdownEditor: NSViewRepresentable {
                 let headerY = card.minY + 9 + headerShift + (compact ? 2 : 0)
                 let labelX = editingFence ? card.maxX - label.size(withAttributes: attributes).width - 42 : card.minX + 15
                 label.draw(at: NSPoint(x: labelX, y: headerY), withAttributes: attributes)
-                let chevron = (collapsedBlocks.contains(block.id) ? "›" : "⌄") as NSString
-                chevron.draw(at: NSPoint(x: card.maxX - 27, y: card.minY + 6 + headerShift), withAttributes: [
-                    .font: NSFont.systemFont(ofSize: 18, weight: .medium),
-                    .foregroundColor: NSColor.secondaryLabelColor
-                ])
+                if paperHeight == nil {
+                    let chevron = (collapsedBlocks.contains(block.id) ? "›" : "⌄") as NSString
+                    chevron.draw(at: NSPoint(x: card.maxX - 27, y: card.minY + 6 + headerShift), withAttributes: [
+                        .font: NSFont.systemFont(ofSize: 18, weight: .medium),
+                        .foregroundColor: NSColor.secondaryLabelColor
+                    ])
+                }
                 var suffixX = card.maxX - 43
                 if let folded, !editingFence {
                     let hidden = (string as NSString).substring(with: folded)
@@ -665,8 +685,25 @@ struct LiveMarkdownEditor: NSViewRepresentable {
                 render.image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             }
         }
+        let paperClip = NSPrintOperation.current.flatMap { operation -> NSRect? in
+            guard let pages = paperPages, pages.indices.contains(operation.currentPage - 1) else { return nil }
+            return pages[operation.currentPage - 1]
+        }
+        if let paperClip, let layoutManager, let context = NSGraphicsContext.current?.cgContext {
+            for (location, render) in paperHTML {
+                let glyph = layoutManager.glyphIndexForCharacter(at: location)
+                let line = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+                let rect = NSRect(x: textContainerOrigin.x + line.minX, y: textContainerOrigin.y + line.minY,
+                                  width: render.size.width, height: render.size.height)
+                if rect.intersects(paperClip) { render.draw(in: rect, context: context) }
+            }
+        }
+        let tableClip = paperClip ?? dirtyRect
         for table in renderedTables {
-            if let rect = tableRect(table), rect.intersects(dirtyRect) { table.layout.draw(at: rect.origin); drawTableSelection(table, at: rect) }
+            if let rect = tableRect(table), rect.intersects(tableClip) {
+                table.layout.draw(at: rect.origin, dirtyRect: tableClip, isPaper: paperClip != nil)
+                drawTableSelection(table, at: rect)
+            }
         }
         for task in taskItems {
             guard let rect = taskRect(task), rect.intersects(dirtyRect) else { continue }
@@ -1005,7 +1042,16 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         // touches the paragraphs whose appearance changed. Restyling the note
         // itself would lay out every page again on each keystroke.
         let storage = NSTextStorage(string: text)
-        let plainAttributes = Self.plainAttributes
+        let paper = paperHeight != nil
+        let bodySize: CGFloat = paper ? 11 : 16
+        let codeSize: CGFloat = paper ? 9.5 : 14
+        var plainAttributes = Self.plainAttributes
+        if paper {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 2
+            plainAttributes[.paragraphStyle] = paragraph
+            plainAttributes[.font] = NSFont.systemFont(ofSize: bodySize)
+        }
         // Attribute edits are presentation only and never enter the undo stack.
         documentUndo.disableUndoRegistration()
         storage.beginEditing()
@@ -1084,7 +1130,10 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         renderedTables = []
         for block in tableBlocks {
             let firstLine = NSIntersectionRange(source.lineRange(for: NSRange(location: block.range.location, length: 0)), block.range)
-            let layout = MarkdownTableLayout(table: block.table, width: max(80, (textContainer?.size.width ?? frame.width - textContainerInset.width * 2) - (liveEditing ? 32 : 0)), accent: taskAccent)
+            let containerWidth = textContainer?.size.width ?? frame.width - textContainerInset.width * 2
+            let layout = MarkdownTableLayout(table: block.table,
+                width: max(80, containerWidth - (liveEditing ? 32 : 0)), accent: taskAccent,
+                paperHeight: paperHeight.map { $0 - 12 })
             let bodyStart = min(NSMaxRange(block.range), NSMaxRange(firstLine))
             let folded = NSRange(location: bodyStart, length: NSMaxRange(block.range) - bodyStart)
             renderedTables.append(.init(block: block, firstLine: firstLine, foldedRange: folded.length > 0 ? folded : nil, layout: layout))
@@ -1106,17 +1155,17 @@ struct LiveMarkdownEditor: NSViewRepresentable {
             }
         }
         for block in blocks {
-            storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 14, weight: .regular), range: block.range)
+            storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: codeSize, weight: .regular), range: block.range)
             let header = NSMutableParagraphStyle()
             header.firstLineHeadIndent = 15
             header.headIndent = 15
-            header.minimumLineHeight = 35
+            header.minimumLineHeight = paper ? 24 : 35
             storage.addAttribute(.paragraphStyle, value: header, range: block.opening)
             let body = NSMutableParagraphStyle()
             body.firstLineHeadIndent = 15
             body.headIndent = 15
             body.tailIndent = -15
-            body.minimumLineHeight = 23
+            body.minimumLineHeight = paper ? 14 : 23
             body.lineSpacing = 2
             if block.body.length > 0 { storage.addAttribute(.paragraphStyle, value: body, range: block.body) }
             if let closing = block.closing {
@@ -1157,9 +1206,17 @@ struct LiveMarkdownEditor: NSViewRepresentable {
                 self.toggleTask(at: index); return true
             }
         })
+        paperHeadingRanges = []
         for match in matches("^(#{1,6})[ \\t]+(.+)$") where !inCode(match.range) {
             let level = match.range(at: 1).length
-            let sizes: [CGFloat] = [32, 25, 21, 18, 17, 16]
+            let sizes: [CGFloat] = paper ? [22, 17, 14, 12, 11, 11] : [32, 25, 21, 18, 17, 16]
+            if paper {
+                let style = NSMutableParagraphStyle()
+                style.paragraphSpacingBefore = level == 1 ? 10 : 7
+                style.paragraphSpacing = 3
+                storage.addAttribute(.paragraphStyle, value: style, range: match.range)
+                paperHeadingRanges.append(match.range)
+            }
             storage.addAttribute(.font, value: NSFont.systemFont(ofSize: sizes[level - 1], weight: .semibold), range: match.range)
             hide(NSRange(location: match.range.location, length: match.range(at: 2).location - match.range.location), context: match.range)
         }
@@ -1171,7 +1228,7 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         for match in matches("(?<!\\\\)`([^`\\n]+)`") where !inCode(match.range) {
             let body = match.range(at: 1)
             inlineCode.append(body)
-            storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 14, weight: .regular), range: body)
+            storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: codeSize, weight: .regular), range: body)
             hide(NSRange(location: match.range.location, length: 1), context: match.range)
             hide(NSRange(location: NSMaxRange(match.range) - 1, length: 1), context: match.range)
             if !visible(match.range) {
@@ -1268,7 +1325,7 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         renderedMath = []
         for span in mathSpans where !visible(span.range) {
             let font = storage.attribute(.font, at: span.range.location, effectiveRange: nil) as? NSFont
-            guard let original = MarkdownMathRenderer.render(span, source: text, fontSize: span.display ? 20 : (font?.pointSize ?? 16)) else { continue }
+            guard let original = MarkdownMathRenderer.render(span, source: text, fontSize: span.display ? (paper ? 14 : 20) : (font?.pointSize ?? bodySize)) else { continue }
             let availableWidth = (textContainer?.containerSize.width ?? 680) - 2 * (textContainer?.lineFragmentPadding ?? 5) - 2
             let render = original.fitting(width: availableWidth)
             renderedMath.append(render)
@@ -1284,7 +1341,16 @@ struct LiveMarkdownEditor: NSViewRepresentable {
                 storage.addAttribute(.paragraphStyle, value: style, range: source.lineRange(for: span.range))
             }
         }
-        renderedImages = MarkdownImageRenderer.render(source: text, directory: imageDirectory, root: imageRoot, width: textContainer?.containerSize.width ?? 680).filter { !inCode(NSRange(location: $0.range.location, length: 1)) }
+        for (location, render) in paperHTML {
+            let range = NSRange(location: location, length: 1)
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = render.size.height + 8
+            style.maximumLineHeight = style.minimumLineHeight
+            storage.addAttributes([.paragraphStyle: style, .foregroundColor: NSColor.clear], range: range)
+        }
+        renderedImages = MarkdownImageRenderer.render(source: text, directory: imageDirectory, root: imageRoot,
+            width: textContainer?.containerSize.width ?? 680, maximumHeight: paperHeight.map { $0 - 24 } ?? 1200)
+            .filter { !inCode(NSRange(location: $0.range.location, length: 1)) }
         for image in renderedImages {
             storage.addAttribute(.foregroundColor, value: NSColor.clear, range: image.range)
             let style = NSMutableParagraphStyle(); style.minimumLineHeight = image.size.height + 16; style.paragraphSpacing = 8
