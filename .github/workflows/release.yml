@@ -28,19 +28,19 @@ jobs:
       - name: Determine version
         id: version
         run: python3 scripts/release_version.py --github-output
-      - name: Build Apple silicon and Intel installers
+      - name: Build the Apple silicon installer
         env:
           NOTES_RELEASE_VERSION: ${{ steps.version.outputs.release }}
           NOTES_BUILD_NUMBER: ${{ steps.version.outputs.build }}
-        run: zsh scripts/build-dmg.sh arm64 x86_64
+        run: zsh scripts/build-dmg.sh
       - name: Generate checksums
         working-directory: build
-        run: shasum -a 256 Palladium-*.dmg > SHA256SUMS.txt
+        run: shasum -a 256 Palladium-*-arm64.dmg > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: installers
           path: |
-            build/*.dmg
+            build/Palladium-*-arm64.dmg
             build/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
@@ -75,5 +75,5 @@ jobs:
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release create "$RELEASE_TAG" --target "$COMMIT" --title "Palladium $RELEASE_TAG" --generate-notes --draft "${flags[@]}"
           fi
-          gh release upload "$RELEASE_TAG" installers/*.dmg installers/SHA256SUMS.txt --clobber
+          gh release upload "$RELEASE_TAG" installers/Palladium-*-arm64.dmg installers/SHA256SUMS.txt --clobber
           gh release edit "$RELEASE_TAG" --draft=false "${flags[@]}"

@@ -13,7 +13,7 @@ Palladium is a native macOS notebook app for Markdown notes, AI-assisted editing
 
 ## Download
 
-Download an installer from [GitHub Releases](https://github.com/0xbiel/notes/releases): choose `arm64` for Apple silicon or `x86_64` for Intel, open the DMG, and drag Palladium to Applications. Requires macOS 14 or later. Installers are ad-hoc signed, not Apple notarized; macOS may require allowing the app in System Settings → Privacy & Security.
+Download the `arm64.dmg` installer from [GitHub Releases](https://github.com/0xbiel/notes/releases). Open the disk image and drag Palladium to Applications. Palladium requires an Apple silicon Mac with macOS 14 or later. The app is ad-hoc signed and the disk image is unsigned. macOS may require approval in System Settings → Privacy & Security.
 
 Every branch push publishes a numbered development prerelease after tests and both installer builds succeed. Stable releases use version tags. See [release instructions](docs/development.md#releases-and-versioning).
 

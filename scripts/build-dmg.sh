@@ -1,33 +1,42 @@
 #!/bin/zsh
-# Build installable disk images: build/Palladium-<version>-arm64.dmg (Apple silicon)
-# and build/Palladium-<version>-x86_64.dmg (Intel). Pass architectures to build a subset.
+# Build the Apple silicon installer.
 set -eu
 prototype_root="${0:A:h:h}"
 cd "$prototype_root"
 export CLANG_MODULE_CACHE_PATH="$prototype_root/.build/module-cache"
 export SWIFTPM_MODULECACHE_OVERRIDE="$prototype_root/.build/module-cache"
 notes_sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
-(( $# )) || set -- arm64 x86_64
-# Validate metadata and architectures before starting an expensive compilation.
+if (( $# > 1 )) || [[ "${1:-arm64}" != arm64 ]]; then
+  print -u2 "Usage: zsh scripts/build-dmg.sh [arm64]"
+  exit 1
+fi
 python3 scripts/release_version.py
-for notes_arch in "$@"; do
-  case "$notes_arch" in
-    arm64|x86_64) ;;
-    *) print -u2 "Unsupported architecture: $notes_arch"; exit 1 ;;
-  esac
-done
-for notes_arch in "$@"; do
-  swift build --build-system native --disable-sandbox -c release --arch "$notes_arch" --scratch-path ".build-dmg-$notes_arch" --cache-path .build/cache --config-path .build/config --security-path .build/security --product Notes -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$notes_sdk_version"
-  python3 - "$notes_arch" <<'PY'
+swift build --build-system native --disable-sandbox -c release --arch arm64 --scratch-path .build-dmg-arm64 --cache-path .build/cache --config-path .build/config --security-path .build/security --product Notes -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$notes_sdk_version"
+products="$(swift build --build-system native -c release --arch arm64 --scratch-path .build-dmg-arm64 --show-bin-path)"
+dmg_python="$prototype_root/.build/dmg-tools/bin/python"
+if [[ ! -x "$dmg_python" ]]; then
+  python3 -m venv "$prototype_root/.build/dmg-tools"
+fi
+if ! "$dmg_python" -c 'from importlib.metadata import version; assert version("dmgbuild") == "1.6.7"' 2>/dev/null; then
+  "$dmg_python" -m pip install 'dmgbuild==1.6.7'
+fi
+"$dmg_python" - "$products" <<'PY'
 from pathlib import Path
-import plistlib,shutil,tempfile,subprocess,sys
+import plistlib,shutil,tempfile,subprocess,sys,time
+import dmgbuild
+from dmgbuild.core import DMGError
 sys.path.insert(0, str(Path.cwd()/'scripts'))
 from release_version import metadata
 release_metadata=metadata()
-arch=sys.argv[1]; root=Path.cwd(); stage=Path(tempfile.mkdtemp(prefix='palladium-dmg-stage-'))
-try:
-    products=Path(subprocess.run(['swift','build','--build-system','native','-c','release','--arch',arch,'--scratch-path',f'.build-dmg-{arch}','--show-bin-path'],check=True,capture_output=True,text=True).stdout.strip())
-    app=stage/'Palladium.app'; executable=app/'Contents/MacOS/Notes'
+products=Path(sys.argv[1])
+root=Path.cwd()
+output=root/'build'
+output.mkdir(exist_ok=True)
+with tempfile.TemporaryDirectory(prefix='.palladium-installer-', dir=output) as staging:
+    stage=Path(staging)
+    payload=stage/'payload'
+    app=payload/'Palladium.app'
+    executable=app/'Contents/MacOS/Notes'
     executable.parent.mkdir(parents=True)
     shutil.copyfile(products/'Notes',executable);executable.chmod(0o755)
     shutil.copytree(root/'Resources', app/'Contents/Resources', dirs_exist_ok=True, ignore=shutil.ignore_patterns('Branding'))
@@ -44,12 +53,39 @@ try:
     subprocess.run(['xattr','-cr',str(app)],check=True)
     subprocess.run(['codesign','--force','--sign','-','--timestamp=none',str(app)],check=True)
     subprocess.run(['codesign','--verify','--deep','--strict',str(app)],check=True)
-    (stage/'Applications').symlink_to('/Applications')
-    (root/'build').mkdir(exist_ok=True)
-    image=root/f'build/Palladium-{version}-{arch}.dmg'
-    subprocess.run(['hdiutil','create','-volname','Palladium','-srcfolder',str(stage),'-fs','HFS+','-format','UDZO','-ov',str(image)],check=True,capture_output=True)
-    subprocess.run(['hdiutil','verify',str(image)],check=True,capture_output=True)
-    print(image)
-finally:shutil.rmtree(stage)
+    if subprocess.check_output(['lipo','-archs',str(executable)], text=True).strip() != 'arm64':
+        raise SystemExit('The installer payload must contain an arm64 executable.')
+
+    branding=root/'Resources/Branding'
+    background=stage/'Background.png'
+    subprocess.run(['xcrun','swift',str(root/'scripts/installer-background.swift'),
+                    str(branding/'PalladiumWordmark.png'),str(background)],check=True)
+    settings={
+        'files': [str(app)],
+        'symlinks': {'Applications': '/Applications'},
+        'icon': str(branding/'Palladium.icns'),
+        'background': str(background),
+        'window_rect': ((180, 160), (640, 360)),
+        'icon_locations': {'Palladium.app': (168, 198), 'Applications': (472, 198)},
+        'icon_size': 100,
+        'text_size': 13,
+        'show_icon_preview': False,
+        'format': 'UDZO',
+    }
+    installer=output/f'Palladium-{version}-arm64.dmg'
+    for attempt, delay in enumerate((0, 2, 5), start=1):
+        time.sleep(delay)
+        with tempfile.TemporaryDirectory(dir=stage) as attempt_dir:
+            candidate=Path(attempt_dir)/installer.name
+            try:
+                dmgbuild.build_dmg(str(candidate), 'Install Palladium', settings=settings)
+            except (DMGError, plistlib.InvalidFileException) as error:
+                print(f'DMG build attempt {attempt}/3 failed: {error}', file=sys.stderr)
+                if attempt == 3:
+                    raise
+                continue
+            subprocess.run(['hdiutil','verify',str(candidate)],check=True)
+            candidate.replace(installer)
+            break
+    print(installer)
 PY
-done
