@@ -22,7 +22,8 @@ private final class CachedDocumentImage: NSObject {
     private static let cache: NSCache<NSString, CachedDocumentImage> = {
         let cache = NSCache<NSString, CachedDocumentImage>(); cache.countLimit = 16; cache.totalCostLimit = 128_000_000; return cache
     }()
-    static func render(source sourceText: String, directory: URL?, root: URL?, width: CGFloat) -> [RenderedMarkdownImage] {
+    static func render(source sourceText: String, directory: URL?, root: URL?, width: CGFloat,
+                       maximumHeight: CGFloat = 1200) -> [RenderedMarkdownImage] {
         guard let directory, let root else { return [] }
         let pattern = #"(?m)^[ \t]*!\[[^\]\n]*\]\(([^\n)]+)\)(?:[ \t]+<!-- palladium-image ([^\n]*?) -->)?[ \t]*$"#
         let matches = (try? NSRegularExpression(pattern: pattern))?.matches(in: sourceText, range: NSRange(location: 0, length: sourceText.utf16.count)) ?? []
@@ -60,7 +61,7 @@ private final class CachedDocumentImage: NSObject {
             }
             let croppedWidth = CGFloat(w) * crop.width, croppedHeight = CGFloat(h) * crop.height
             let defaultWidth = min(croppedWidth, 400 * croppedWidth / croppedHeight)
-            let displayWidth = min(1200 * croppedWidth / croppedHeight, max(48, min(max(48, width - 16), requested ?? defaultWidth)))
+            let displayWidth = min(maximumHeight * croppedWidth / croppedHeight, max(48, min(max(48, width - 16), requested ?? defaultWidth)))
             let markdown = (sourceText as NSString).substring(with: match.range).components(separatedBy: "<!-- palladium-image")[0].trimmingCharacters(in: .whitespaces)
             return RenderedMarkdownImage(range: match.range, image: image, url: url, markdown: markdown, crop: crop, requestedWidth: requested, size: NSSize(width: displayWidth, height: displayWidth * croppedHeight / croppedWidth))
         }

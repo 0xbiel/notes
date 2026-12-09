@@ -96,9 +96,12 @@ public final class SafeWorkspace {
         var notes: [String] = [], files: [String] = [], folders: [String] = []
         var hiddenFolderLevel: Int?
         for case let url as URL in iterator {
-            if url.lastPathComponent.hasPrefix("."), url.lastPathComponent != ".palladium-images" { iterator.skipDescendants(); continue }
             let values = try url.resourceValues(forKeys: keys)
             let isDirectory = values.isDirectory == true
+            if url.lastPathComponent.hasPrefix("."), url.lastPathComponent != ".palladium-images" {
+                if isDirectory { iterator.skipDescendants() }
+                continue
+            }
             let name = String(url.path.dropFirst(prefixLength))
 
             // Finder-hidden files remain in the library inventory. Notes and

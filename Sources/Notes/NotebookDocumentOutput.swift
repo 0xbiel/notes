@@ -2,11 +2,12 @@ import Foundation
 import LectureCore
 
 @MainActor enum NotebookDocumentOutputWriter {
-    static func prepare(_ outputs: [NotebookDocumentOutput], documents: [String: String], changes: [NotebookFileChange], store: NotebookProjectStore, notebook: Notebook, sourceDigests: [String: String] = [:], attachments: [NotebookAttachment] = []) throws -> [(String, Data)] {
+    static func prepare(_ outputs: [NotebookDocumentOutput], documents: [String: String], changes: [NotebookFileChange], store: NotebookProjectStore, notebook: Notebook, sourceDigests: [String: String] = [:], attachments: [NotebookAttachment] = []) async throws -> [(String, Data)] {
         var sources = documents
         for change in changes { sources[change.path] = change.after }
         var paths = Set<String>()
-        return try outputs.map { output in
+        var prepared: [(String, Data)] = []
+        for output in outputs {
             try NotebookFileLibrary(projects: store).validate(output.path, notebookID: notebook.id)
             let url = try store.workspace.fileURL(output.path)
             guard paths.insert(output.path.precomposedStringWithCanonicalMapping.lowercased()).inserted,
@@ -20,25 +21,31 @@ import LectureCore
                 if !changes.contains(where: { $0.path == output.sourcePath }) {
                     guard try store.workspace.readNote(output.sourcePath) == source else { throw ReplayError.conflict }
                 }
-                return (output.path, try DocumentOutput.markdownPDF(source, directory: try store.workspace.fileURL(output.sourcePath).deletingLastPathComponent(), root: store.workspace.courseRoot.appendingPathComponent(notebook.rootPrefix)))
+                let data = try await DocumentOutput.markdownPDF(source,
+                    directory: store.workspace.fileURL(output.sourcePath).deletingLastPathComponent(),
+                    root: store.workspace.courseRoot.appendingPathComponent(notebook.rootPrefix))
+                if !changes.contains(where: { $0.path == output.sourcePath }) {
+                    guard try store.workspace.readNote(output.sourcePath) == source else { throw ReplayError.conflict }
+                }
+                prepared.append((output.path, data))
             case "html":
                 guard NotebookCustomUI.isCustomUI(output.path), output.sourcePath.isEmpty,
                       output.page == nil, output.crop == nil, output.test == nil else {
                     throw MediaError.invalid("Custom UI requires HTML source and a new .ui.html destination.")
                 }
                 try NotebookCustomUI.validate(output.source)
-                return (output.path, Data(output.source.utf8))
+                prepared.append((output.path, Data(output.source.utf8)))
             case "latex":
                 guard output.page == nil, output.crop == nil, output.test == nil, output.path.hasSuffix(".tex"), output.sourcePath.isEmpty, !output.source.isEmpty else {
                     throw MediaError.invalid("LaTeX output requires complete source and a new .tex destination.")
                 }
-                return (output.path, Data(output.source.utf8))
+                prepared.append((output.path, Data(output.source.utf8)))
             case "image":
                 guard output.path.hasSuffix(".png"), output.source.isEmpty, output.test == nil else {
                     throw MediaError.invalid("Image extraction requires a new .png destination and a read image/PDF source.")
                 }
                 let source = try imageSource(output.sourcePath, documents: documents, sourceDigests: sourceDigests, attachments: attachments, store: store, notebook: notebook)
-                return (output.path, try NotebookSourceImage.png(source.data, filename: source.name, page: output.page, crop: output.crop))
+                prepared.append((output.path, try NotebookSourceImage.png(source.data, filename: source.name, page: output.page, crop: output.crop)))
             case "quiz":
                 guard output.path.hasSuffix(".quiz.json"), output.sourcePath.isEmpty, output.source.isEmpty,
                       output.page == nil, output.crop == nil, let test = output.test else {
@@ -51,10 +58,11 @@ import LectureCore
                     try NotebookFileLibrary(projects: store).validate(imagePath, notebookID: notebook.id)
                     _ = try NotebookSourceImage.png(Data(contentsOf: imageURL), filename: imageURL.lastPathComponent)
                 }
-                return (output.path, try test.encoded())
+                prepared.append((output.path, try test.encoded()))
             default: throw MediaError.invalid("Unsupported document output format.")
             }
         }
+        return prepared
     }
     private static func imageSource(_ path: String, documents: [String: String], sourceDigests: [String: String], attachments: [NotebookAttachment], store: NotebookProjectStore, notebook: Notebook) throws -> (data: Data, name: String) {
         if path.hasPrefix("attachment:") {

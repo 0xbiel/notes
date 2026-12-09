@@ -29,10 +29,12 @@ import AppKit
 /// The native table still owns keyboard navigation and accessibility selection.
 struct NeutralSidebarSelection: NSViewRepresentable {
     var model: Workbench? = nil
+    var externalDrop: NotebookSidebarSelection? = nil
     @AppStorage("notes.accent") private var accent = ""
     func makeNSView(context: Context) -> SelectionBridge { SelectionBridge() }
     func updateNSView(_ view: SelectionBridge, context: Context) {
         view.model = model
+        view.externalDrop = externalDrop
         view.accent = NSColor(NotebookAccent.color(accent))
         view.connect()
         if view.window == nil { DispatchQueue.main.async { [weak view] in view?.connect() } }
@@ -41,6 +43,7 @@ struct NeutralSidebarSelection: NSViewRepresentable {
 
     final class SelectionBridge: NSView {
         weak var model: Workbench?
+        var externalDrop: NotebookSidebarSelection?
         var accent = NSColor.controlAccentColor
         private(set) weak var table: NSTableView?
         private var monitor: Any?
@@ -136,6 +139,7 @@ struct NeutralSidebarSelection: NSViewRepresentable {
                                     }
                                     self.sidebarScrollY = y
                                 }
+                                if self?.externalDrop != nil { self?.refreshExternalDrop() }
                                 self?.selectionOverlay?.invalidateExposedRows()
                                 return
                             }
@@ -163,7 +167,16 @@ struct NeutralSidebarSelection: NSViewRepresentable {
             overlay.lineColor = accent
             overlay.selectionColor = sidebarFocused && table.window?.isKeyWindow == true
                 ? accent.withAlphaComponent(0.28) : neutralSelection
+            refreshExternalDrop()
             overlay.invalidateVisibleRows()
+        }
+        func refreshExternalDrop() {
+            guard let externalDrop, let model, model.canManageFiles, let outline = table as? NSOutlineView,
+                  let row = LibraryRowMarker.items(in: outline).first(where: { $0.value == externalDrop })?.key else {
+                selectionOverlay?.externalDropRows = nil
+                return
+            }
+            selectionOverlay?.externalDropRows = LibraryDropDestination.resolve(row: row, in: outline, model: model)?.rows
         }
         func disconnect() {
             if let monitor { NSEvent.removeMonitor(monitor) }
@@ -187,6 +200,7 @@ struct NeutralSidebarSelection: NSViewRepresentable {
         /// The rectangle swept while selecting rows by dragging.
         var marquee: NSRect? { didSet { if marquee != oldValue { invalidateVisibleRows() } } }
         var dropRows: ClosedRange<Int>? { didSet { if dropRows != oldValue { invalidateVisibleRows() } } }
+        var externalDropRows: ClosedRange<Int>? { didSet { if externalDropRows != oldValue { invalidateVisibleRows() } } }
         var sweptRows: IndexSet? { didSet { if sweptRows != oldValue { invalidateVisibleRows() } } }
         var lineColor = NSColor.controlAccentColor
         var selectionColor = NSColor.labelColor.withAlphaComponent(0.09)
@@ -231,7 +245,7 @@ struct NeutralSidebarSelection: NSViewRepresentable {
                 lineColor.setFill()
                 NSBezierPath(roundedRect: NSRect(x: 8, y: y - 1, width: max(0, bounds.width - 16), height: 2), xRadius: 1, yRadius: 1).fill()
             }
-            if let rows = dropRows, rows.upperBound < table.numberOfRows {
+            if let rows = dropRows ?? externalDropRows, rows.upperBound < table.numberOfRows {
                 let rect = selectionRect(forRow: rows.lowerBound).union(selectionRect(forRow: rows.upperBound))
                 lineColor.withAlphaComponent(0.1).setFill()
                 NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).fill()

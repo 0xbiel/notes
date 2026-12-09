@@ -10,13 +10,13 @@ public enum NotebookCustomUI {
         }
     }
     public static let instructions = """
-    Embedded UI in Markdown: when the user wants a custom UI inside an existing .md note, use edits on that note and place self-contained HTML in a fenced html-ui block, surrounded by ordinary Markdown. Palladium renders this block in View mode and shows its exact source in Edit mode. Raw standalone <section>, <div>, <article>, <details> and similar container blocks also render, and standalone <style> definitions in the note apply to its HTML blocks. Each block is an isolated frame: keep its required scripts, markup and data together; do not rely on another block's DOM. Use the same notebook theme variables and capabilities described below. Ordinary fenced html code samples remain literal code. Prefer embedding for a requested change to an existing note; create a separate .ui.html only for a requested standalone view. HTML inside Markdown remains source text in PDF/print output for now.
+    Embedded UI in Markdown: when the user wants a custom UI inside an existing .md note, use edits on that note and place self-contained HTML in a fenced html-ui block, surrounded by ordinary Markdown. Palladium renders this block in View mode and shows its exact source in Edit mode. Raw standalone <section>, <div>, <article>, <details> and similar container blocks also render, and standalone <style> definitions in the note apply to its HTML blocks. Each block is an isolated frame: keep its required scripts, markup and data together; do not rely on another block's DOM. Use the same notebook theme variables and capabilities described below. Ordinary fenced html code samples remain literal code. Prefer embedding for a requested change to an existing note; create a separate .ui.html only for a requested standalone view. PDF and print include a static rendering of custom UI in its initial state.
     Custom notebook UI: when asked for a custom interactive view, calculator, dashboard or specialized interface, create outputs with format="html", a new notebook-scoped .ui.html path, sourcePath="", source=the self-contained HTML, and page/crop/test=null. The view opens embedded in the notebook. Use semantic HTML, accessible labels and inline JavaScript for local interactions; include all data required by the task. No external libraries, fonts, network requests, file access, app tools, navigation or persistent browser storage are available. Interaction state lasts while the view is open; do not promise saved entries or changes to notes. Keep the layout responsive and consistent with Palladium: system font, restrained spacing, subtle borders and rounded controls. Use the host's CSS variables for ALL colors: --notebook-background, --notebook-surface, --notebook-text, --notebook-secondary, --notebook-border, --notebook-accent, --notebook-on-accent. Use --notebook-radius and --notebook-font for shape and typography. Never hardcode light/dark palettes or request a mode toggle: Palladium updates these tokens and color-scheme live. data-theme on the document root is light or dark. Semantic elements (buttons, inputs, tables, sections) receive matching default styles; use class="primary" for an accent action. Custom CSS may arrange content but must preserve these theme tokens. No shell is necessary. Read required notebook sources before constructing grounded content. Link the .ui.html from a note if helpful. Read existing .ui.html views with readFiles and update them with edits (replaceEntireFile=true for a complete rewrite). Standard practice tests continue to use native quiz output unless the user specifically requests custom HTML.
     """
 
     /// The generated document runs in an opaque-origin frame with no native bridge,
     /// filesystem base URL, network access, forms, popups or parent-page access.
-    public static func document(source: String, theme: [String: String], embedded: Bool = false) -> String {
+    public static func document(source: String, theme: [String: String], embedded: Bool = false, paper: Bool = false) -> String {
         func attribute(_ text: String) -> String {
             text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "\"", with: "&quot;")
                 .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
@@ -45,6 +45,7 @@ public enum NotebookCustomUI {
         hr { border: 0; border-top: 1px solid var(--notebook-border); } img,svg,canvas { max-width: 100%; }
         @media (max-width: 480px) { body { padding-inline: 16px; } th,td { padding: 8px 6px; } }
         @media (prefers-reduced-motion: reduce) { *,*::before,*::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+        \(paper ? "*,*::before,*::after { animation: none !important; transition: none !important; }" : "")
         </style>
         <script>
         window.addEventListener('message', event => {
@@ -58,7 +59,7 @@ public enum NotebookCustomUI {
           window.dispatchEvent(new Event('palladium-theme-change'));
         });
         </script></head><body>\(source)
-        \(embedded ? Self.sizeReporter : "")</body></html>
+        \(embedded || paper ? Self.sizeReporter : "")</body></html>
         """
         return """
         <!doctype html><html><head><meta charset="utf-8">

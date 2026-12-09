@@ -65,7 +65,7 @@ final class NotebookAssistantTests: XCTestCase {
         _ = NSApplication.shared
         let (model, assistant, _) = try fixture()
         let workspace = assistant.store.workspace
-        let pdf = try DocumentOutput.markdownPDF("# Source figure\n\nPipeline latency is $k\\cdot t$.", directory: workspace.courseRoot, root: workspace.courseRoot)
+        let pdf = try await DocumentOutput.markdownPDF("# Source figure\n\nPipeline latency is $k\\cdot t$.", directory: workspace.courseRoot, root: workspace.courseRoot)
         try workspace.createAsset("Pipeline.pdf", data: pdf)
         var test = practiceTest()
         test.questions[0].images = [.init(path: ".palladium-images/pipeline.png", alt: "Pipeline reference page", caption: "Use the figure to answer the question.")]
@@ -101,7 +101,7 @@ final class NotebookAssistantTests: XCTestCase {
     @MainActor func testFigureFromUnreadSourceIsLoadedAndRetriedInsteadOfFailing() async throws {
         let (model, assistant, _) = try fixture()
         let workspace = assistant.store.workspace
-        let pdf = try DocumentOutput.markdownPDF("# Pipeline", directory: workspace.courseRoot, root: workspace.courseRoot)
+        let pdf = try await DocumentOutput.markdownPDF("# Pipeline", directory: workspace.courseRoot, root: workspace.courseRoot)
         try workspace.createAsset("Pipeline.pdf", data: pdf)
         var rounds = 0
         assistant.generate = { request, _ in
@@ -125,7 +125,7 @@ final class NotebookAssistantTests: XCTestCase {
     @MainActor func testInvalidTestRollsBackExtractedImagesBeforeApplyingNotes() async throws {
         let (model, assistant, _) = try fixture()
         let workspace = assistant.store.workspace
-        let pdf = try DocumentOutput.markdownPDF("# Source", directory: workspace.courseRoot, root: workspace.courseRoot)
+        let pdf = try await DocumentOutput.markdownPDF("# Source", directory: workspace.courseRoot, root: workspace.courseRoot)
         try workspace.createAsset("Source.pdf", data: pdf)
         var invalid = practiceTest(); invalid.questions[0].correctOptionID = "missing"
         let test = invalid

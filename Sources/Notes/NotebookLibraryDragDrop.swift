@@ -416,20 +416,31 @@ struct LibraryDropTarget: ViewModifier {
     @ObservedObject var model: Workbench
     let directory: String
     let notebookID: String
+    let item: NotebookSidebarSelection
+    @Binding var active: NotebookSidebarSelection?
     @State private var targeted = false
-    @AppStorage("notes.accent") private var accent = ""
     func body(content: Content) -> some View {
         content
-            .background(targeted ? NotebookAccent.color(accent).opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 7))
             .onDrop(of: [UTType.fileURL.identifier], isTargeted: $targeted) { providers in
-                guard model.canManageFiles else { return false }
-                for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                clearHighlight()
+                guard model.canManageFiles, !notebookID.isEmpty else { return false }
+                let files = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+                for provider in files {
                     provider.loadDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier) { data, _ in
                         guard let data, let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL else { return }
                         Task { @MainActor in model.importLibraryFiles([url], into: directory, notebookID: notebookID) }
                     }
                 }
-                return !providers.isEmpty
+                return !files.isEmpty
             }
+            .onChange(of: targeted) { _, hovered in
+                if hovered && model.canManageFiles && !notebookID.isEmpty { active = item }
+                else { clearHighlight() }
+            }
+            .onDisappear { clearHighlight() }
+    }
+
+    private func clearHighlight() {
+        if active == item { active = nil }
     }
 }

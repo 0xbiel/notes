@@ -360,8 +360,8 @@ struct DocumentFileActions: View {
         layout {
             Button { activate(); model.printSelectedDocument() } label: {
                 Label(language == "en" ? "Print" : "Imprimir", systemImage: "printer")
-            }.disabled(!DocumentOutput.printableExtensions.contains(URL(fileURLWithPath: path).pathExtension.lowercased())).accessibilityIdentifier("document.print")
-            if ["md", "tex"].contains(URL(fileURLWithPath: path).pathExtension.lowercased()) {
+            }.disabled(!DocumentOutput.canPrint(path)).accessibilityIdentifier("document.print")
+            if DocumentOutput.canExportPDF(path) {
                 Button { activate(); model.exportSelectedPDF() } label: {
                     Label(language == "en" ? "Export PDF" : "Exportar PDF", systemImage: "arrow.down.document")
                 }.accessibilityIdentifier("document.exportPDF")
@@ -477,6 +477,7 @@ private final class CourseSidebarTrees {
 struct CourseSidebar: View {
     @ObservedObject var model: Workbench
     @State private var query = ""
+    @State private var externalDrop: NotebookSidebarSelection?
     @State private var treeCache = CourseSidebarTrees()
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage("notes.accent") private var accent = ""
@@ -506,7 +507,7 @@ struct CourseSidebar: View {
                     let outline = outlines[notebook.id]
                     DisclosureGroup(isExpanded: Binding(get: { model.sidebarExpanded.contains(.notebook(notebook.id)) || !query.isEmpty }, set: { model.setSidebarExpanded($0, for: .notebook(notebook.id)) })) {
                         ForEach(outline?.nodes ?? []) { node in
-                            CourseTreeRow(model: model, node: node, expandAll: !query.isEmpty) { folder in prepareCreation("nota", folder: folder, notebook: notebook) }
+                            CourseTreeRow(model: model, node: node, externalDrop: $externalDrop, expandAll: !query.isEmpty) { folder in prepareCreation("nota", folder: folder, notebook: notebook) }
                         }
                     } label: {
                         Button { model.openNotebook(notebook.id) } label: {
@@ -548,13 +549,15 @@ struct CourseSidebar: View {
                             Divider()
                             Button("Eliminar cuaderno", role: .destructive) { model.deleteNotebook(notebook) }.disabled(!model.canManageFiles)
                         }
+                        .modifier(LibraryDropTarget(model: model, directory: notebook.rootPrefix, notebookID: notebook.id,
+                                                    item: .notebook(notebook.id), active: $externalDrop))
                     }
-                    .modifier(LibraryDropTarget(model: model, directory: notebook.rootPrefix, notebookID: notebook.id))
                     .tag(NotebookSidebarSelection.notebook(notebook.id))
                     .id(notebook.id)
 
                 }
-            }.listStyle(.sidebar).scrollContentBackground(.hidden).background(NeutralSidebarSelection(model: model))
+            }.listStyle(.sidebar).scrollContentBackground(.hidden)
+                .background(NeutralSidebarSelection(model: model, externalDrop: externalDrop))
                 .onChange(of: model.notebookRevealRequest) { _, _ in
                     DispatchQueue.main.async { proxy.scrollTo(model.selectedNotebookID, anchor: .center) }
                 }
@@ -610,6 +613,7 @@ struct CourseSidebar: View {
 struct CourseTreeRow: View {
     @ObservedObject var model: Workbench
     let node: NotebookNode
+    @Binding var externalDrop: NotebookSidebarSelection?
     var expandAll = false
     var createInFolder: (String) -> Void
     private var expanded: Bool {
@@ -621,7 +625,10 @@ struct CourseTreeRow: View {
             if let children = node.children {
                 // A search opens every folder for its duration without changing what is remembered.
                 DisclosureGroup(isExpanded: Binding(get: { expanded || expandAll }, set: { expanded = $0 })) {
-                    ForEach(children) { child in CourseTreeRow(model: model, node: child, expandAll: expandAll, createInFolder: createInFolder) }
+                    ForEach(children) { child in
+                        CourseTreeRow(model: model, node: child, externalDrop: $externalDrop,
+                                      expandAll: expandAll, createInFolder: createInFolder)
+                    }
                 } label: {
                     HStack(spacing: 9) {
                         HStack(spacing: 9) {
@@ -632,6 +639,7 @@ struct CourseTreeRow: View {
                         Spacer(minLength: 2)
                     }.foregroundStyle(.secondary).font(.callout)
                         .padding(.vertical, 6).padding(.leading, 8).padding(.trailing, 2)
+                        .contentShape(Rectangle())
                         .alignmentGuide(.firstTextBaseline) { dimensions in dimensions[VerticalAlignment.center] + 2 }
                         .contextMenu {
                             Button("Nueva nota aquí") { createInFolder(node.path) }
@@ -645,9 +653,11 @@ struct CourseTreeRow: View {
                             Divider()
                             Button("Eliminar carpeta", role: .destructive) { model.deleteItem(node.path, folder: true) }.disabled(!model.canManageFiles)
                         }
+                        .modifier(LibraryDropTarget(model: model, directory: node.path,
+                                                    notebookID: model.projects?.owner(of: node.path + "/placeholder")?.id ?? "",
+                                                    item: .folder(node.path), active: $externalDrop))
                 }
                 .tag(NotebookSidebarSelection.folder(node.path))
-                .modifier(LibraryDropTarget(model: model, directory: node.path, notebookID: model.projects?.owner(of: node.path + "/placeholder")?.id ?? ""))
                 .onAppear { revealSelection() }
                 .onChange(of: model.selectedLibraryPath) { _, _ in revealSelection() }
                 .onChange(of: model.selectedFolder) { _, _ in revealSelection() }
@@ -663,6 +673,10 @@ struct CourseTreeRow: View {
                     Spacer(minLength: 2)
                     if model.hasDraft(for: node.path) { Circle().fill(Color.orange).frame(width: 5, height: 5).accessibilityLabel("Sin guardar") }
                 }.padding(.vertical, 6).padding(.horizontal, 2)
+                    .contentShape(Rectangle())
+                    .modifier(LibraryDropTarget(model: model, directory: (node.path as NSString).deletingLastPathComponent,
+                                                notebookID: model.projects?.owner(of: node.path)?.id ?? "",
+                                                item: .note(node.path), active: $externalDrop))
                     .help(node.name).tag(NotebookSidebarSelection.note(node.path))
                     .contextMenu {
                         Button("Abrir") { model.openLibraryFile(node.path) }

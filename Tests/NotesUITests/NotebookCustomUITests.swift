@@ -70,7 +70,7 @@ final class NotebookCustomUITests: XCTestCase {
         XCTAssertNotEqual(initial.first?["background"] as? String, updated.last?["background"] as? String)
         XCTAssertEqual(updated.last?["accent"] as? String, dark["--notebook-accent"])
     }
-    @MainActor func testHTMLOutputsStayInNotebookAndRefuseOverwrite() throws {
+    @MainActor func testHTMLOutputsStayInNotebookAndRefuseOverwrite() async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".test-workspaces/HTMLOutput-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root.appendingPathComponent("copied-course"), withIntermediateDirectories: true)
@@ -78,13 +78,13 @@ final class NotebookCustomUITests: XCTestCase {
         let notebook = Notebook(id: "accounting", name: "Accounting", rootPrefix: "Accounting")
         let store = try NotebookProjectStore(workspace: workspace, notebooks: [.copiedCourse, notebook])
         let output = NotebookDocumentOutput(path: "Accounting/Entries.ui.html", format: "html", source: "<h1>Entries</h1>")
-        let prepared = try NotebookDocumentOutputWriter.prepare([output], documents: [:], changes: [], store: store, notebook: notebook)
+        let prepared = try await NotebookDocumentOutputWriter.prepare([output], documents: [:], changes: [], store: store, notebook: notebook)
         try NotebookDocumentOutputWriter.publish(prepared, workspace: workspace)
         XCTAssertEqual(try workspace.readNote(output.path), output.source)
-        XCTAssertThrowsError(try NotebookDocumentOutputWriter.prepare([output], documents: [:], changes: [], store: store, notebook: notebook))
+        await assertDocumentOutputThrows { _ = try await NotebookDocumentOutputWriter.prepare([output], documents: [:], changes: [], store: store, notebook: notebook) }
         for path in ["Outside.ui.html", "Accounting/../Outside.ui.html", "Accounting/view.html"] {
             var invalid = output; invalid.path = path
-            XCTAssertThrowsError(try NotebookDocumentOutputWriter.prepare([invalid], documents: [:], changes: [], store: store, notebook: notebook))
+            await assertDocumentOutputThrows { _ = try await NotebookDocumentOutputWriter.prepare([invalid], documents: [:], changes: [], store: store, notebook: notebook) }
         }
         try NotebookDocumentOutputWriter.rollback(prepared, workspace: workspace)
         XCTAssertFalse(FileManager.default.fileExists(atPath: try workspace.fileURL(output.path).path))

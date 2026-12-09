@@ -771,7 +771,7 @@ final class NotebookAssistantController: ObservableObject {
                         self.report("Validando y guardando \(changes.count) archivo(s)…", run: run, detail: changes.isEmpty ? "Sin cambios en los documentos." : changes.map(\.path).joined(separator: "\n"), kind: .tool)
                         let requestedOutputs = response.outputs ?? []
                         let imageOutputs: [(String, Data)]
-                        do { imageOutputs = try NotebookDocumentOutputWriter.prepare(requestedOutputs.filter { $0.format == "image" }, documents: request.documents, changes: changes, store: self.store, notebook: notebook, sourceDigests: request.sourceDigests, attachments: allAttachments) }
+                        do { imageOutputs = try await NotebookDocumentOutputWriter.prepare(requestedOutputs.filter { $0.format == "image" }, documents: request.documents, changes: changes, store: self.store, notebook: notebook, sourceDigests: request.sourceDigests, attachments: allAttachments) }
                         catch let unread as NotebookOutputSourceUnread {
                             // Nothing has been written yet: load the page the figure comes from
                             // and let the assistant answer again instead of losing the turn.
@@ -801,7 +801,7 @@ final class NotebookAssistantController: ObservableObject {
                         var outputs = imageOutputs
                         let checkpoint: NotebookCheckpoint?
                         do {
-                            let remaining = try NotebookDocumentOutputWriter.prepare(requestedOutputs.filter { $0.format != "image" }, documents: request.documents, changes: changes, store: self.store, notebook: notebook)
+                            let remaining = try await NotebookDocumentOutputWriter.prepare(requestedOutputs.filter { $0.format != "image" }, documents: request.documents, changes: changes, store: self.store, notebook: notebook)
                             try NotebookDocumentOutputWriter.publish(remaining, workspace: self.store.workspace)
                             outputs += remaining
                             try Task.checkCancellation()

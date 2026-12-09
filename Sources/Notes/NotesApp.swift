@@ -64,7 +64,7 @@ struct NotesApp: App {
             }
             CommandGroup(replacing: .printItem) {
                 Button("Imprimir…") { model.printSelectedDocument() }.keyboardShortcut("p").disabled(!model.canPrintDocument)
-                Button("Exportar PDF…") { model.exportSelectedPDF() }.disabled(model.selectedLibraryPath.map { !["md", "tex"].contains(URL(fileURLWithPath: $0).pathExtension) } ?? true)
+                Button("Exportar PDF…") { model.exportSelectedPDF() }.disabled(!(model.selectedLibraryPath.map(DocumentOutput.canExportPDF) ?? false))
             }
             CommandMenu("Notas") {
                 Button("Abrir nota…") { model.showQuickOpen = true }.keyboardShortcut("p", modifiers: [.command, .shift])
