@@ -12,6 +12,13 @@ extension Workbench {
         return drafts[filename] != nil && drafts[filename] != bases[filename]
     }
     func hasDraft(for filename: String) -> Bool { drafts[filename] != nil && drafts[filename] != bases[filename] }
+    func refreshLibraryContents() throws {
+        guard let workspace else { throw ReplayError.missingWorkspace }
+        let contents = try workspace.libraryContents()
+        if notes != contents.notes { notes = contents.notes }
+        if libraryFiles != contents.files { libraryFiles = contents.files }
+        if folders != contents.folders { folders = contents.folders }
+    }
     func noteNames(in notebook: Notebook) -> [String] {
         if notebook.rootPrefix.isEmpty {
             return notes.filter { name in !notebooks.filter { !$0.rootPrefix.isEmpty }.contains { name.hasPrefix($0.rootPrefix + "/") } }
@@ -28,24 +35,29 @@ extension Workbench {
         }
         return folders.filter { $0.hasPrefix(notebook.rootPrefix + "/") }
     }
-    func openNote(_ name: String, heading: String? = nil) {
+    func openNote(_ name: String, heading: String? = nil, savePreviousDraft: Bool = true) {
         guard let workspace, projects?.owner(of: name)?.archivedAt == nil else { return }
-        if let selectedNote, selectedNote != name { saveDraft(named: selectedNote) }
+        if savePreviousDraft, let selectedNote, selectedNote != name { saveDraft(named: selectedNote) }
         do {
-            let disk = try workspace.readNote(name)
-            let dirty = drafts[name] != nil && drafts[name] != bases[name]
-            if !dirty { drafts[name] = disk; bases[name] = disk }
-            librarySelections = [.note(name)]
-            selectedNote = name
-            selectedFile = nil; selectedFolder = nil
-            draftText = drafts[name] ?? disk
-            previewHeading = heading
-            if let notebook = notebooks.first(where: { !$0.rootPrefix.isEmpty && name.hasPrefix($0.rootPrefix + "/") }) { selectedNotebookID = notebook.id }
-            else { selectedNotebookID = "derecho" }
-            draftVersion += 1
-            let migrated = try migrateGeneratedImages(draftText, note: name)
-            if migrated != draftText { changeDraft(migrated) }
-            else { synchronizeDocumentImages(previous: draftText, current: draftText, note: name) }
+            let disk = try readNoteForOpening(name, in: workspace)
+            let draft = hasDraft(for: name) ? drafts[name] : nil
+            if draft == nil {
+                if !disk.reused || drafts[name] != disk.text { drafts[name] = disk.text }
+                if !disk.reused || bases[name] != disk.text { bases[name] = disk.text }
+            }
+            if librarySelections != [.note(name)] { librarySelections = [.note(name)] }
+            if selectedNote != name { selectedNote = name }
+            if selectedFile != nil { selectedFile = nil }
+            if selectedFolder != nil { selectedFolder = nil }
+            if previewHeading != heading { previewHeading = heading }
+            let notebookID = notebooks.first { !$0.rootPrefix.isEmpty && name.hasPrefix($0.rootPrefix + "/") }?.id ?? "derecho"
+            if selectedNotebookID != notebookID { selectedNotebookID = notebookID }
+            if draft.map(OpenNoteSnapshot.hasImageSyntax) ?? disk.mightContainImages {
+                let text = draft ?? disk.text
+                let migrated = try migrateGeneratedImages(text, note: name)
+                if migrated != text { changeDraft(migrated) }
+                else { synchronizeDocumentImages(previous: text, current: text, note: name) }
+            }
             trackWorkspaceDocument(name)
         } catch { errorText = error.localizedDescription }
     }
@@ -55,8 +67,7 @@ extension Workbench {
         guard !dirty else { return }
         do {
             let disk = try workspace.readNote(name)
-            drafts[name] = disk; bases[name] = disk; draftText = disk
-            draftVersion += 1
+            drafts[name] = disk; bases[name] = disk
         } catch { errorText = error.localizedDescription }
     }
     func changeDraft(_ text: String) {
@@ -65,25 +76,66 @@ extension Workbench {
     }
     func changeDraft(_ text: String, for name: String) {
         let previous = drafts[name] ?? bases[name] ?? ""
-        if selectedNote == name { draftText = text }
+        let wasDirty = hasDraft(for: name)
         drafts[name] = text
         synchronizeDocumentImages(previous: previous, current: text, note: name)
-        draftVersion += 1
-        statusText = ""
+        let dirty = hasDraft(for: name)
+        if !statusText.isEmpty { statusText = "" }
+        else if dirty != wasDirty { objectWillChange.send() }
         persistDrafts()
         autosaveTasks.removeValue(forKey: name)?.cancel()
-        if hasDraft(for: name) {
-            autosaveTasks[name] = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(700)) }
-                catch { return }
-                guard !Task.isCancelled else { return }
-                self?.saveDraft(named: name)
-            }
+        if dirty { scheduleAutosave(for: name) }
+    }
+
+    private func scheduleAutosave(for name: String) {
+        autosaveTasks[name] = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(700)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            self?.saveDraft(named: name)
         }
     }
+
+    func prepareMarkdownDraftForTabSwitch(to destination: String) -> Bool {
+        guard let source = selectedNote, source != destination, hasDraft(for: source) else { return true }
+        if let workspace, let archive = durableDraftArchive,
+           let text = drafts[source], let recovered = archive.contents.drafts[source],
+           let path = try? workspace.validated(workspace.storageRoot.appendingPathComponent(Self.draftArchiveFile), under: workspace.storageRoot),
+           archive.version == OpenNoteSnapshot.FileVersion(path),
+           text.utf8.elementsEqual(recovered.utf8) {
+            let baseMatches: Bool
+            switch (bases[source], archive.contents.bases[source]) {
+            case (nil, nil): baseMatches = true
+            case (let base?, let recoveredBase?): baseMatches = base.utf8.elementsEqual(recoveredBase.utf8)
+            default: baseMatches = false
+            }
+            if baseMatches {
+                if autosaveTasks[source] == nil { scheduleAutosave(for: source) }
+                return true
+            }
+        }
+        // Keep the edit in view if there is neither a recovery copy nor a successful save.
+        saveDraft(named: source)
+        return !hasDraft(for: source)
+    }
+
     func persistDrafts() {
-        do { try workspace?.writeStorage("editor-drafts.json", data: JSONEncoder().encode(DraftArchive(drafts: drafts, bases: bases))) }
-        catch { errorText = error.localizedDescription }
+        var pending: [String: String] = [:]
+        var expected: [String: String] = [:]
+        for path in drafts.keys {
+            guard let text = drafts[path], text != bases[path] else { continue }
+            pending[path] = text
+            expected[path] = bases[path]
+        }
+        durableDraftArchive = nil
+        guard let workspace else { return }
+        let archive = DraftArchive(drafts: pending, bases: expected)
+        do {
+            try workspace.writeStorage(Self.draftArchiveFile, data: JSONEncoder().encode(archive))
+            if let version = OpenNoteSnapshot.FileVersion(workspace.storageRoot.appendingPathComponent(Self.draftArchiveFile)) {
+                durableDraftArchive = (archive, version)
+            }
+        } catch { errorText = error.localizedDescription }
     }
     func saveDraft() {
         guard let name = selectedNote else { return }
@@ -138,6 +190,7 @@ extension Workbench {
             throw ReplayError.invalidResponse("El cuaderno ya no está disponible.")
         }
         let notebook = notebooks.first { $0.id == (notebookID ?? selectedNotebookID) } ?? .copiedCourse
+        var createdFile: String?
         if kind == "cuaderno" {
             guard !clean.contains("/"), !clean.hasPrefix("."), !notebooks.contains(where: { $0.name.lowercased() == clean.lowercased() }) else {
                 throw ReplayError.invalidResponse("Usa un nombre de cuaderno único, sin barras.")
@@ -166,18 +219,17 @@ extension Workbench {
             else if kind == "latex" {
                 let filename = relative.hasSuffix(".tex") ? relative : relative + ".tex"
                 try workspace.createAsset(filename, data: Data(LaTeXDocument.template.utf8))
-                libraryFiles = try workspace.fileNames(); openLibraryFile(filename)
+                createdFile = filename
             }
             else {
                 let filename = relative.hasSuffix(".md") ? relative : relative + ".md"
                 let title = URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
                 try workspace.createNote(filename, text: "# \(title)\n\n")
-                notes = try workspace.noteNames(); openNote(filename)
+                createdFile = filename
             }
         }
-        notes = try workspace.noteNames()
-        libraryFiles = try workspace.fileNames()
-        folders = try workspace.folderNames()
+        try refreshLibraryContents()
+        if let createdFile { openLibraryFile(createdFile) }
         statusText = "Creado"
     }
     /// A plain Markdown link such as `[texto](../tema/nota.md#apartado)` leads to a note or file of this notebook:

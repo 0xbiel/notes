@@ -423,12 +423,66 @@ struct NoteOptionsMenuItems: View {
 
 enum NotebookSidebarSelection: Hashable, Codable { case notebook(String), note(String), folder(String) }
 
+@MainActor
+private extension Workbench {
+    func setSidebarExpanded(_ expanded: Bool, for item: NotebookSidebarSelection) {
+        guard sidebarExpanded.contains(item) != expanded else { return }
+        if expanded { sidebarExpanded.insert(item) }
+        else { sidebarExpanded.remove(item) }
+    }
+}
+
+@MainActor
+private final class CourseSidebarTrees {
+    struct Outline {
+        let fileCount: Int
+        let nodes: [NotebookNode]
+    }
+
+    private struct Inputs: Equatable {
+        let notebooks: [Notebook]
+        let files: [String]
+        let folders: [String]
+        let projects: ObjectIdentifier?
+        let query: String
+    }
+
+    private var inputs: Inputs?
+    private var outlines: [String: Outline] = [:]
+
+    func outlines(for model: Workbench, query: String) -> [String: Outline] {
+        let next = Inputs(notebooks: model.notebooks, files: model.libraryFiles, folders: model.folders,
+                          projects: model.projects.map(ObjectIdentifier.init), query: query)
+        guard inputs != next else { return outlines }
+        var filesByNotebook: [String: [String]] = [:]
+        for path in next.files where !NotebookImageStorage.managed(path) && LibraryContentFilter.notes.includes(path: path) {
+            if let notebook = model.projects?.owner(of: path) { filesByNotebook[notebook.id, default: []].append(path) }
+        }
+        var rebuilt: [String: Outline] = [:]
+        for notebook in next.notebooks where notebook.archivedAt == nil {
+            let files = filesByNotebook[notebook.id] ?? []
+            let prefix = notebook.rootPrefix.isEmpty ? "" : notebook.rootPrefix + "/"
+            let matching = query.isEmpty ? files : files.filter { $0.localizedCaseInsensitiveContains(query) }
+            let paths = matching.map { String($0.dropFirst(prefix.count)) }
+            let folders = query.isEmpty ? model.folderNames(in: notebook).map { String($0.dropFirst(prefix.count)) } : []
+            let nodes = NotebookNode.tree(notes: paths, folderNames: folders, prefix: prefix)
+            rebuilt[notebook.id] = Outline(fileCount: files.count, nodes: nodes)
+        }
+        inputs = next
+        outlines = rebuilt
+        return rebuilt
+    }
+}
+
 struct CourseSidebar: View {
     @ObservedObject var model: Workbench
     @State private var query = ""
+    @State private var treeCache = CourseSidebarTrees()
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage("notes.accent") private var accent = ""
     var body: some View {
+        let notebooks = model.activeNotebooks
+        let outlines = treeCache.outlines(for: model, query: query)
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 HStack(spacing: 6) {
@@ -448,12 +502,10 @@ struct CourseSidebar: View {
             List(selection: Binding<Set<NotebookSidebarSelection>>(get: {
                 model.librarySelections
             }, set: { values in DispatchQueue.main.async { model.setLibrarySelections(values) } })) {
-                ForEach(model.activeNotebooks) { notebook in
-                    DisclosureGroup(isExpanded: Binding(get: { model.sidebarExpanded.contains(.notebook(notebook.id)) || !query.isEmpty }, set: { value in if value { model.sidebarExpanded.insert(.notebook(notebook.id)) } else { model.sidebarExpanded.remove(.notebook(notebook.id)) } })) {
-                        let filenames = model.fileNames(in: notebook).filter { LibraryContentFilter.notes.includes(path: $0) && (query.isEmpty || $0.localizedCaseInsensitiveContains(query)) }
-                        let relativeNames = filenames.map { notebook.rootPrefix.isEmpty ? $0 : String($0.dropFirst(notebook.rootPrefix.count + 1)) }
-                        let folders = query.isEmpty ? model.folderNames(in: notebook).map { notebook.rootPrefix.isEmpty ? $0 : String($0.dropFirst(notebook.rootPrefix.count + 1)) } : []
-                        ForEach(NotebookNode.tree(notes: relativeNames, folderNames: folders, prefix: notebook.rootPrefix.isEmpty ? "" : notebook.rootPrefix + "/")) { node in
+                ForEach(notebooks) { notebook in
+                    let outline = outlines[notebook.id]
+                    DisclosureGroup(isExpanded: Binding(get: { model.sidebarExpanded.contains(.notebook(notebook.id)) || !query.isEmpty }, set: { model.setSidebarExpanded($0, for: .notebook(notebook.id)) })) {
+                        ForEach(outline?.nodes ?? []) { node in
                             CourseTreeRow(model: model, node: node, expandAll: !query.isEmpty) { folder in prepareCreation("nota", folder: folder, notebook: notebook) }
                         }
                     } label: {
@@ -465,7 +517,7 @@ struct CourseSidebar: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 Spacer(minLength: 2)
                                 if let assistant = model.assistant { NotebookActivityDot(assistant: assistant, notebook: notebook) }
-                                Text("\(model.fileNames(in: notebook).filter { LibraryContentFilter.notes.includes(path: $0) }.count)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                Text("\(outline?.fileCount ?? 0)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                             }.padding(.vertical, 6).padding(.leading, 8).padding(.trailing, 2).contentShape(Rectangle())
                                 // The native outline arrow follows the label baseline; anchor it to the row center.
                                 .alignmentGuide(.firstTextBaseline) { dimensions in dimensions[VerticalAlignment.center] + 2 }
@@ -488,11 +540,11 @@ struct CourseSidebar: View {
                             Button("Mover cuaderno arriba") {
                                 let ids = model.activeNotebooks.map(\.id)
                                 if let index = ids.firstIndex(of: notebook.id), index > 0 { model.reorderNotebook(notebook.id, relativeTo: ids[index - 1]) }
-                            }.disabled(model.activeNotebooks.first?.id == notebook.id)
+                            }.disabled(notebooks.first?.id == notebook.id)
                             Button("Mover cuaderno abajo") {
                                 let ids = model.activeNotebooks.map(\.id)
                                 if let index = ids.firstIndex(of: notebook.id), index + 1 < ids.count { model.reorderNotebook(notebook.id, relativeTo: ids[index + 1], after: true) }
-                            }.disabled(model.activeNotebooks.last?.id == notebook.id)
+                            }.disabled(notebooks.last?.id == notebook.id)
                             Divider()
                             Button("Eliminar cuaderno", role: .destructive) { model.deleteNotebook(notebook) }.disabled(!model.canManageFiles)
                         }
@@ -540,10 +592,10 @@ struct CourseSidebar: View {
                 Button("Nuevo cuaderno") { model.creationInitialName = ""; model.creationKind = "cuaderno" }
                 ImportFolderAsNotebookButton(model: model)
             }
-            .onChange(of: model.selectedNotebookID) { _, id in model.sidebarExpanded.insert(.notebook(id)) }
-            .onChange(of: model.libraryExpandRequest) { _, item in if case .notebook = item, let item { model.sidebarExpanded.insert(item) } }
+            .onChange(of: model.selectedNotebookID) { _, id in model.setSidebarExpanded(true, for: .notebook(id)) }
+            .onChange(of: model.libraryExpandRequest) { _, item in if case .notebook = item, let item { model.setSidebarExpanded(true, for: item) } }
             .onChange(of: model.notebookRevealRequest) { _, _ in
-                query = ""; model.sidebarExpanded.insert(.notebook(model.selectedNotebookID))
+                query = ""; model.setSidebarExpanded(true, for: .notebook(model.selectedNotebookID))
             }
 
     }
@@ -562,7 +614,7 @@ struct CourseTreeRow: View {
     var createInFolder: (String) -> Void
     private var expanded: Bool {
         get { model.sidebarExpanded.contains(.folder(node.path)) }
-        nonmutating set { if newValue { model.sidebarExpanded.insert(.folder(node.path)) } else { model.sidebarExpanded.remove(.folder(node.path)) } }
+        nonmutating set { model.setSidebarExpanded(newValue, for: .folder(node.path)) }
     }
     var body: some View {
         Group {

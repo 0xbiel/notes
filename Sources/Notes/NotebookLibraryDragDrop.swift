@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
+import LectureCore
 
 /// Names the library item a sidebar row shows. The pointer controller reads
 /// these to resolve the row under the pointer; the marker takes no events.
@@ -8,28 +9,38 @@ struct LibraryRowMarker: NSViewRepresentable {
     let item: NotebookSidebarSelection
     func makeNSView(context: Context) -> Bridge { let view = Bridge(); view.item = item; return view }
     func updateNSView(_ view: Bridge, context: Context) { view.item = item }
-    final class Entry { weak var view: Bridge?; init(_ view: Bridge) { self.view = view } }
-    @MainActor static var entries: [Entry] = []
+    @MainActor private static func marker(in view: NSView) -> Bridge? {
+        guard !view.isHidden else { return nil }
+        if let marker = view as? Bridge { return marker }
+        for child in view.subviews {
+            if let marker = marker(in: child) { return marker }
+        }
+        return nil
+    }
+
+    @MainActor static func item(at row: Int, in table: NSTableView) -> NotebookSidebarSelection? {
+        guard row >= 0, row < table.numberOfRows,
+              let view = table.rowView(atRow: row, makeIfNecessary: false) else { return nil }
+        return marker(in: view)?.item
+    }
+
     @MainActor static func items(in table: NSTableView) -> [Int: NotebookSidebarSelection] {
-        entries.removeAll { $0.view == nil }
         var items: [Int: NotebookSidebarSelection] = [:]
-        for view in entries.compactMap(\.view) where view.window === table.window && !view.isHiddenOrHasHiddenAncestor {
-            let row = table.row(for: view)
-            if row >= 0 { items[row] = view.item }
+        table.enumerateAvailableRowViews { view, row in
+            if let marker = marker(in: view) { items[row] = marker.item }
         }
         return items
     }
+
     /// Where the row's icon and name end, in table coordinates.
     @MainActor static func labelEnd(row: Int, in table: NSTableView) -> CGFloat? {
-        entries.compactMap(\.view).first { $0.window === table.window && table.row(for: $0) == row }.map { table.convert($0.bounds, from: $0).maxX }
+        guard let view = table.rowView(atRow: row, makeIfNecessary: false), let marker = marker(in: view) else { return nil }
+        return table.convert(marker.bounds, from: marker).maxX
     }
+
     final class Bridge: NSView {
         var item: NotebookSidebarSelection = .note("")
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if window != nil, !LibraryRowMarker.entries.contains(where: { $0.view === self }) { LibraryRowMarker.entries.append(Entry(self)) }
-        }
     }
 }
 
@@ -39,26 +50,58 @@ struct LibraryDropDestination: Equatable {
     var directory: String
     var notebookID: String
     var rows: ClosedRange<Int>
+    var container: NotebookSidebarSelection
+
     @MainActor static func resolve(row: Int, in outline: NSOutlineView, model: Workbench) -> LibraryDropDestination? {
-        guard row >= 0, let item = LibraryRowMarker.items(in: outline)[row] else { return nil }
-        var first = row
-        let directory: String, owner: String?
+        guard let item = LibraryRowMarker.item(at: row, in: outline),
+              let native = outline.item(atRow: row) else { return nil }
+        let directory: String, owner: Notebook?, nativeContainer: Any
         switch item {
         case .notebook(let id):
-            guard let notebook = model.activeNotebooks.first(where: { $0.id == id }) else { return nil }
-            directory = notebook.rootPrefix; owner = id
-        case .folder(let path): directory = path; owner = model.projects?.owner(of: path + "/placeholder")?.id
+            guard let notebook = model.notebooks.first(where: { $0.id == id }) else { return nil }
+            directory = notebook.rootPrefix
+            owner = notebook
+            nativeContainer = native
+        case .folder(let path):
+            directory = path
+            owner = model.projects?.owner(of: path + "/placeholder")
+            nativeContainer = native
         case .note(let path):
             // A document row stands for the container that holds it.
-            directory = path.components(separatedBy: "/").dropLast().joined(separator: "/"); owner = model.projects?.owner(of: path)?.id
-            let level = outline.level(forRow: row)
-            while first > 0, outline.level(forRow: first) >= level { first -= 1 }
+            guard let parent = outline.parent(forItem: native) else { return nil }
+            directory = String(path[..<(path.lastIndex(of: "/") ?? path.startIndex)])
+            owner = model.projects?.owner(of: path)
+            nativeContainer = parent
         }
-        guard let owner, model.activeNotebooks.contains(where: { $0.id == owner }) else { return nil }
+        guard let owner, owner.archivedAt == nil else { return nil }
+        let first = outline.row(forItem: nativeContainer)
+        guard first >= 0 else { return nil }
+        let last = lastRow(in: outline, below: nativeContainer, first: first)
+        let container: NotebookSidebarSelection = directory == owner.rootPrefix ? .notebook(owner.id) : .folder(directory)
+        return .init(directory: directory, notebookID: owner.id, rows: first...last, container: container)
+    }
+
+    /// The next sibling (or uncle) starts immediately after this subtree.
+    @MainActor private static func lastRow(in outline: NSOutlineView, below item: Any, first: Int) -> Int {
+        var current = item
+        while true {
+            let parent = outline.parent(forItem: current)
+            let index = outline.childIndex(forItem: current)
+            let count = outline.numberOfChildren(ofItem: parent)
+            guard index >= 0, index < count else { break }
+            if index + 1 < count {
+                guard let next = outline.child(index + 1, ofItem: parent) else { break }
+                let row = outline.row(forItem: next)
+                if row > first { return row - 1 }
+                break
+            }
+            guard let parent else { return outline.numberOfRows - 1 }
+            current = parent
+        }
         let level = outline.level(forRow: first)
         var last = first
         while last + 1 < outline.numberOfRows, outline.level(forRow: last + 1) > level { last += 1 }
-        return .init(directory: directory, notebookID: owner, rows: first...last)
+        return last
     }
 }
 
@@ -78,8 +121,12 @@ struct LibraryPointerPress {
     var base: Set<NotebookSidebarSelection> = []
     /// Rows the marquee has met; the list only keeps views for rows on screen.
     var seen: [Int: NotebookSidebarSelection] = [:]
-    var hoverRow = -1
-    var hoverStart = Date.distantFuture
+    var sweepSelection: Set<NotebookSidebarSelection> = []
+    var markerViewport = NSRect.null
+    var markerRows = -1
+    var sourceRow: Int?
+    var hoverTarget: NotebookSidebarSelection?
+    var hoverStart: TimeInterval = 0
 }
 
 /// The label that follows the pointer while documents or a notebook move.
@@ -124,11 +171,13 @@ extension NeutralSidebarSelection.SelectionBridge {
     }
 
     func cancelPointer() {
-        model?.documentDropPreview = nil
+        if model?.documentDropPreview != nil { model?.documentDropPreview = nil }
         pointer.cancel(); press = nil; lastDrag = nil
+        dragNotebookHeaders = []
         dragTimer?.invalidate(); dragTimer = nil
         dragChip?.removeFromSuperview(); dragChip = nil
         selectionOverlay?.insertionY = nil; selectionOverlay?.pressedRow = nil; selectionOverlay?.dropRows = nil; selectionOverlay?.marquee = nil
+        selectionOverlay?.sweptRows = nil
         if model?.libraryExpandRequest != nil { model?.libraryExpandRequest = nil }
     }
 
@@ -153,7 +202,7 @@ extension NeutralSidebarSelection.SelectionBridge {
                 press = .init(item: nil, row: row, origin: point, wasSelected: false, modifiers: modifiers, sweeps: true, base: modifiers.isEmpty ? [] : model.librarySelections)
                 refresh(); return nil
             }
-            guard let item = LibraryRowMarker.items(in: outline)[row] else { return event }
+            guard let item = LibraryRowMarker.item(at: row, in: outline) else { return event }
             // The disclosure arrow stays native.
             let arrow = outline.frameOfOutlineCell(atRow: row)
             guard arrow.isEmpty || point.x < arrow.minX - 3 || point.x > arrow.maxX + 3 else { return event }
@@ -186,8 +235,8 @@ extension NeutralSidebarSelection.SelectionBridge {
             guard active else { return event }
             lastDrag = event
             if pointer.source != nil {
-                pointer.move(to: point, headers: headers(outline, model), inside: outline.visibleRect.contains(point))
-                selectionOverlay?.insertionY = pointer.insertionY
+                if dragNotebookHeaders.isEmpty { dragNotebookHeaders = headers(outline, model) }
+                updateNotebookDrag(at: event.locationInWindow)
                 if pointer.dragging, let id = pointer.source { beginDrag([.notebook(id)], model: model, window: window) }
                 moveChip(to: event.locationInWindow)
                 return nil
@@ -212,7 +261,8 @@ extension NeutralSidebarSelection.SelectionBridge {
         case .leftMouseUp:
             guard active else { return event }
             if pointer.source != nil {
-                pointer.move(to: point, headers: headers(outline, model), inside: outline.visibleRect.contains(point))
+                if pointer.dragging { dragNotebookHeaders = headers(outline, model) }
+                updateNotebookDrag(at: event.locationInWindow)
                 let result = pointer.finish()
                 cancelPointer()
                 switch result {
@@ -223,11 +273,16 @@ extension NeutralSidebarSelection.SelectionBridge {
                 return nil
             }
             guard let finished = press else { return nil }
+            if finished.sweeping { updateSweep(at: event.locationInWindow) }
             if finished.items != nil { updateDrag(at: event.locationInWindow) }
             let press = self.press ?? finished
             let paneTarget = model.documentDropPreview
             cancelPointer()
-            if press.sweeping { refresh(); return nil }
+            if press.sweeping {
+                model.selectLibraryGroup(press.sweepSelection)
+                refresh()
+                return nil
+            }
             guard let item = press.item else { refresh(); return nil }
             if let items = press.items {
                 if let paneTarget { model.openLibraryDocuments(items, at: paneTarget) }
@@ -267,51 +322,92 @@ extension NeutralSidebarSelection.SelectionBridge {
     }
 
     private func dragTick() {
-        guard let outline = table as? NSOutlineView, let window = outline.window, let event = lastDrag else { return }
-        outline.autoscroll(with: event)
-        if press?.sweeping == true { updateSweep(at: window.mouseLocationOutsideOfEventStream); return }
+        guard let outline = table as? NSOutlineView, let location = lastDrag?.locationInWindow else { return }
+        scrollDuringDrag(outline, at: outline.convert(location, from: nil))
+        if pointer.source != nil { updateNotebookDrag(at: location); return }
+        if press?.sweeping == true { updateSweep(at: location); return }
         guard press?.items != nil else { return }
-        updateDrag(at: window.mouseLocationOutsideOfEventStream)
-        guard let press, press.hoverRow >= 0, Date().timeIntervalSince(press.hoverStart) >= 0.6,
-              let item = LibraryRowMarker.items(in: outline)[press.hoverRow], let native = outline.item(atRow: press.hoverRow),
-              outline.isExpandable(native), !outline.isItemExpanded(native), model?.libraryExpandRequest != item else { return }
-        model?.libraryExpandRequest = item
+        updateDrag(at: location)
+        guard let press, let target = press.hoverTarget, let row = press.destination?.rows.lowerBound,
+              ProcessInfo.processInfo.systemUptime - press.hoverStart >= 0.6, let native = outline.item(atRow: row),
+              outline.isExpandable(native), !outline.isItemExpanded(native), model?.libraryExpandRequest != target else { return }
+        model?.libraryExpandRequest = target
+    }
+
+    private func updateNotebookDrag(at location: NSPoint) {
+        guard let outline = table as? NSOutlineView else { return }
+        let point = outline.convert(location, from: nil)
+        pointer.move(to: point, headers: dragNotebookHeaders, inside: outline.visibleRect.intersection(outline.bounds).contains(point))
+        selectionOverlay?.insertionY = pointer.insertionY
+    }
+
+    private func scrollDuringDrag(_ outline: NSOutlineView, at point: NSPoint) {
+        let viewport = outline.visibleRect.intersection(outline.bounds)
+        guard !viewport.isEmpty, point.x >= viewport.minX, point.x <= viewport.maxX,
+              point.y >= viewport.minY - 24, point.y <= viewport.maxY + 24,
+              let scroll = outline.enclosingScrollView else { return }
+        let edge = min(28, viewport.height / 3)
+        let top = min(24, max(0, viewport.minY + edge - point.y))
+        let bottom = min(24, max(0, point.y - viewport.maxY + edge))
+        guard top != bottom else { return }
+        let clip = scroll.contentView
+        let next = clip.constrainBoundsRect(clip.bounds.offsetBy(dx: 0, dy: bottom - top)).origin
+        guard next != clip.bounds.origin else { return }
+        clip.scroll(to: next)
+        scroll.reflectScrolledClipView(clip)
     }
 
     /// Selects the document and folder rows the marquee crosses.
     private func updateSweep(at location: NSPoint) {
-        guard let outline = table as? NSOutlineView, let press else { return }
+        guard let outline = table as? NSOutlineView, var press else { return }
         let point = outline.convert(location, from: nil)
         let marquee = NSRect(x: min(point.x, press.origin.x), y: min(point.y, press.origin.y), width: abs(point.x - press.origin.x), height: max(1, abs(point.y - press.origin.y)))
         selectionOverlay?.marquee = marquee
         selectionOverlay?.pressedRow = nil
-        guard var press = self.press, let model else { return }
-        press.seen.merge(LibraryRowMarker.items(in: outline)) { _, new in new }
-        self.press = press
+        if press.markerRows != outline.numberOfRows { press.seen.removeAll() }
+        refreshMarkers(&press, in: outline, viewport: outline.visibleRect)
         let crossed = outline.rows(in: NSRect(x: 0, y: marquee.minY, width: outline.bounds.width, height: marquee.height))
-        let items = (crossed.location..<(crossed.location + crossed.length)).compactMap { press.seen[$0] }
-        model.selectLibraryGroup(press.base.union(items).filter { if case .notebook = $0 { false } else { true } })
+        let items = press.seen.compactMap { NSLocationInRange($0.key, crossed) ? $0.value : nil }
+        press.sweepSelection = press.base.union(items).filter { if case .notebook = $0 { false } else { true } }
+        selectionOverlay?.sweptRows = IndexSet(press.seen.compactMap { press.sweepSelection.contains($0.value) ? $0.key : nil })
+        self.press = press
         if press.row >= 0 { anchorRow = press.row }
     }
 
     private func updateDrag(at location: NSPoint) {
         guard let outline = table as? NSOutlineView, let model, var press, let items = press.items else { return }
         let point = outline.convert(location, from: nil)
+        let viewport = outline.visibleRect.intersection(outline.bounds)
+        let inside = viewport.contains(point)
         let documentsOnly = items.allSatisfy { if case .note = $0 { true } else { false } }
-        if !outline.visibleRect.intersection(outline.bounds).contains(point), documentsOnly, let window = outline.window {
+        if !inside, documentsOnly, let window = outline.window {
             model.previewDocumentDrop(at: location, in: window)
-        } else { model.documentDropPreview = nil }
-        let row = outline.visibleRect.contains(point) ? outline.row(at: point) : -1
-        var destination = LibraryDropDestination.resolve(row: row, in: outline, model: model)
-        if !model.canManageFiles || model.documentDropPreview != nil { destination = nil }
+        } else if model.documentDropPreview != nil { model.documentDropPreview = nil }
+        var destination: LibraryDropDestination?
+        if inside, model.canManageFiles {
+            destination = LibraryDropDestination.resolve(row: outline.row(at: point), in: outline, model: model)
+        }
         if let found = destination, !model.libraryMoveIsUseful(items, into: found.directory) { destination = nil }
-        if row != press.hoverRow { press.hoverRow = row; press.hoverStart = Date() }
+        if destination?.container != press.hoverTarget {
+            press.hoverTarget = destination?.container
+            press.hoverStart = ProcessInfo.processInfo.systemUptime
+        }
         press.destination = destination
+        refreshMarkers(&press, in: outline, viewport: viewport)
         self.press = press
         selectionOverlay?.dropRows = destination?.rows
         // Rows shift when a folder springs open.
-        selectionOverlay?.pressedRow = press.item.flatMap { item in LibraryRowMarker.items(in: outline).first { $0.value == item }?.key }
+        selectionOverlay?.pressedRow = press.sourceRow
         moveChip(to: location)
+    }
+
+    private func refreshMarkers(_ press: inout LibraryPointerPress, in outline: NSOutlineView, viewport: NSRect) {
+        guard press.markerRows != outline.numberOfRows || press.markerViewport != viewport else { return }
+        let markers = LibraryRowMarker.items(in: outline)
+        if press.sweeping { press.seen.merge(markers) { _, latest in latest } }
+        press.sourceRow = markers.first { $0.value == press.item }?.key
+        press.markerRows = outline.numberOfRows
+        press.markerViewport = viewport
     }
 }
 

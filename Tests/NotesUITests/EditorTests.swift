@@ -97,6 +97,41 @@ final class EditorTests: XCTestCase {
         view.redo(nil)
         XCTAssertTrue(view.string.hasSuffix("más información"))
     }
+    @MainActor func testTypingPastMarkdownMatchesFreshPresentation() throws {
+        _ = NSApplication.shared
+        let frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let view = MarkdownTextView(frame: frame)
+        let original = "# Título\n\n**Negrita** y `código`.\n\n- [x] Hecho\n\n<!-- invisible -->\n\nEspañol 👩🏽‍💻"
+        view.string = original
+        view.renderMarkdown()
+
+        func checkPresentation() throws {
+            let fresh = MarkdownTextView(frame: frame)
+            fresh.string = view.string
+            fresh.setSelectedRange(view.selectedRange())
+            fresh.renderMarkdown()
+            let expected = try XCTUnwrap(fresh.textStorage)
+            XCTAssertTrue(try XCTUnwrap(view.textStorage).isEqual(to: expected))
+        }
+
+        let end = NSRange(location: original.utf16.count, length: 0)
+        view.setSelectedRange(end)
+        view.renderMarkdown()
+        try checkPresentation()
+        view.insertText(" y e\u{301}nfasis\nMás texto", replacementRange: end)
+        view.renderMarkdown()
+        XCTAssertTrue(view.string.utf16.elementsEqual((original + " y e\u{301}nfasis\nMás texto").utf16))
+        try checkPresentation()
+        view.insertText(" **nuevo**", replacementRange: view.selectedRange())
+        view.renderMarkdown()
+        XCTAssertTrue(view.string.hasSuffix(" **nuevo**"))
+        try checkPresentation()
+        let bold = (view.string as NSString).range(of: "**Negrita**")
+        view.setSelectedRange(NSRange(location: bold.location, length: 0))
+        view.renderMarkdown()
+        try checkPresentation()
+    }
+
     @MainActor func testLiteralCodeAndCleanExternalRevision() throws {
         _ = NSApplication.shared
         let view = MarkdownTextView(frame: .zero)
@@ -332,20 +367,15 @@ final class EditorTests: XCTestCase {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let root = ProcessInfo.processInfo.environment["NOTES_UI_QA_ROOT"].map { URL(fileURLWithPath: $0) }
             ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".test-workspaces/NotesUI-" + UUID().uuidString)
-        let fixture = root.appendingPathComponent("fixture")
+        let fixture = try Workbench.prepareLibrary(root.appendingPathComponent("fixture"))
+        try JSONEncoder().encode([Notebook.copiedCourse]).write(to: fixture.appendingPathComponent("session-storage/notebooks.json"))
         try FileManager.default.createDirectory(at: fixture.appendingPathComponent("copied-course/Temas"), withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: fixture.appendingPathComponent("session-storage"), withIntermediateDirectories: true)
-        let workspace = try SafeWorkspace(root: fixture, originalRoot: root.appendingPathComponent("never-used-original"))
         let source = "# La relación de trabajo\n\n## Elementos esenciales\n\nLa **voluntariedad** y la *retribución* organizan esta nota de ejemplo.\n\n- Prestación personal\n- Dependencia y organización\n- Ajenidad en los resultados\n\n> Una idea para revisar antes de clase.\n\n## Próxima sesión\n\nConsultar [[Resumen|el resumen]] y comparar los conceptos.\n\n`Artículo de ejemplo` · Información completamente inventada.\n"
         try source.write(to: fixture.appendingPathComponent("copied-course/Temas/Relación laboral.md"), atomically: true, encoding: .utf8)
         try "# Resumen\n\nOtra nota inventada.".write(to: fixture.appendingPathComponent("copied-course/Resumen.md"), atomically: true, encoding: .utf8)
-        let model = Workbench()
-        model.errorText = nil
-        model.workspace = workspace
-        model.editor = try NotebookEditor(workspace: workspace)
-        model.media = try MediaController(workspace: workspace)
-        model.notes = try workspace.noteNames()
-        model.folders = try workspace.folderNames()
+        let model = Workbench(workspaceRoot: fixture)
+        XCTAssertNil(model.errorText)
+        let workspace = try XCTUnwrap(model.workspace)
         model.openNote("Temas/Relación laboral.md")
         model.changeDraft(source + "\nBorrador personal.")
         model.refreshEditorFromDisk()

@@ -1,8 +1,42 @@
 import XCTest
 import AppKit
+import Combine
 @testable import Notes
 
 final class CompactChromeTests: XCTestCase {
+    @MainActor func testPointerPollingPublishesOnlyWhenChromeChanges() {
+        let chrome = CompactChrome()
+        var changes = 0
+        let observation = chrome.objectWillChange.sink { _ in changes += 1 }
+        defer { observation.cancel() }
+
+        for tick in 0..<20 {
+            chrome.update(now: Double(tick) * 0.05, sidebarHit: true, toolbarHit: true, hold: false)
+        }
+        XCTAssertEqual(changes, 0)
+        XCTAssertTrue(chrome.sidebarVisible)
+        XCTAssertTrue(chrome.toolbarVisible)
+
+        chrome.toggleCompact()
+        chrome.update(now: 1, sidebarHit: false, toolbarHit: false, hold: false)
+        let entering = changes
+        chrome.update(now: 2, sidebarHit: true, toolbarHit: true, hold: false)
+        XCTAssertGreaterThan(changes, entering)
+        XCTAssertTrue(chrome.sidebarVisible)
+        XCTAssertTrue(chrome.toolbarVisible)
+
+        let revealed = changes
+        for tick in 1...20 {
+            chrome.update(now: 2 + Double(tick) * 0.05, sidebarHit: true, toolbarHit: true, hold: false)
+        }
+        XCTAssertEqual(changes, revealed)
+        chrome.update(now: 4, sidebarHit: false, toolbarHit: false, hold: false)
+        chrome.update(now: 5.1, sidebarHit: false, toolbarHit: false, hold: false)
+        XCTAssertGreaterThan(changes, revealed)
+        XCTAssertFalse(chrome.sidebarVisible)
+        XCTAssertFalse(chrome.toolbarVisible)
+    }
+
     @MainActor func testCrossingGraceAndReentryCancelsHide() {
         let chrome = CompactChrome()
         chrome.toggleCompact()

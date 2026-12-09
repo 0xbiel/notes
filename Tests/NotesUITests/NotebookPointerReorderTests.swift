@@ -48,4 +48,14 @@ final class NotebookPointerReorderTests: XCTestCase {
         state.move(to: NSPoint(x: 70, y: 20), headers: headers, inside: true)
         XCTAssertNil(state.finish())
     }
+
+    func testBoundariesBesideTheSourceLeaveOrderUnchanged() {
+        for y in [30.0, 225.0] {
+            var state = NotebookPointerReorder()
+            state.begin(id: "b", at: NSPoint(x: 70, y: 180))
+            state.move(to: NSPoint(x: 70, y: y), headers: headers, inside: true)
+            XCTAssertNil(state.insertionY)
+            XCTAssertNil(state.finish())
+        }
+    }
 }

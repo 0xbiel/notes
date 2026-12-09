@@ -120,16 +120,18 @@ final class NotebookAssistantController: ObservableObject {
     init(store: NotebookProjectStore) throws {
         self.store = store; transport = NotesProviderTransport(store: LocalMediaStore(workspace: store.workspace))
         for notebook in store.notebooks {
-            var state = try store.loadState(notebook)
+            let saved = try store.loadState(notebook)
+            var state = saved
             state.chats += state.pendingDrafts ?? []
             state.pendingDrafts = nil
             state.chats.removeAll { $0.messages.isEmpty && $0.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && ($0.attachments ?? []).isEmpty && ($0.queuedPrompts ?? []).isEmpty }
             if !state.chats.contains(where: { $0.id == state.activeChatID }) { state.activeChatID = state.chats.last?.id }
             for i in state.chats.indices where state.chats[i].messages.last?.role == "user" {
                 state.chats[i].messages.append(.init(role: "error", text: "Petición interrumpida. Revisa el historial antes de volver a enviar."))
-                try store.saveState(state, notebookID: notebook.id)
             }
-            try save(state, id: notebook.id)
+            let recovered = persistedState(state)
+            if recovered != saved { try store.saveState(recovered, notebookID: notebook.id) }
+            states[notebook.id] = state
             for chat in state.chats where chat.messages.contains(where: { $0.contextCompacted == true }) {
                 compactedContexts.insert(RunKey(notebookID: notebook.id, chatID: chat.id))
             }
@@ -156,14 +158,17 @@ final class NotebookAssistantController: ObservableObject {
     func composerError(_ notebook: Notebook) -> String? {
         recordedErrorNotebookID == nil || (recordedErrorNotebookID == notebook.id && recordedErrorChatID == chat(notebook)?.id) ? error : nil
     }
-    private func save(_ state: NotebookProjectState, id: String) throws {
+    private func persistedState(_ state: NotebookProjectState) -> NotebookProjectState {
         var persisted = state
         persisted.chats = state.chats.filter { !$0.messages.isEmpty }
         persisted.pendingDrafts = state.chats.filter { $0.messages.isEmpty && (!$0.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !($0.attachments ?? []).isEmpty || !($0.queuedPrompts ?? []).isEmpty) }
         if !persisted.chats.contains(where: { $0.id == persisted.activeChatID }) && !(persisted.pendingDrafts ?? []).contains(where: { $0.id == persisted.activeChatID }) {
             persisted.activeChatID = persisted.chats.last?.id
         }
-        try store.saveState(persisted, notebookID: id); states[id] = state
+        return persisted
+    }
+    private func save(_ state: NotebookProjectState, id: String) throws {
+        try store.saveState(persistedState(state), notebookID: id); states[id] = state
     }
     func saveProfile(_ profile: NotebookProfile, notebook: Notebook) {
         do { var value = state(notebook); value.profile = profile; try save(value, id: notebook.id) }
@@ -542,26 +547,25 @@ final class NotebookAssistantController: ObservableObject {
             let library = NotebookFileLibrary(projects: store)
             let libraryFiles = try store.workspace.fileNames().filter { store.owner(of: $0)?.id == notebook.id }
             let language = UserDefaults.standard.string(forKey: "notes.language") ?? "es"
-            var candidate = NotebookTextRequest(notebook: notebook, profile: value.profile, messages: value.chats[i].messages, currentDocument: document, texts: texts, language: language, libraryFiles: libraryFiles)
             // Native providers own their replacement context; only stateless
             // adapters use the local history-budget fallback.
-            candidate.conversationByteBudget = NotesProviderTransport.supportsNativeNotebookSession(configuration.provider) ? nil : value.chats[i].conversationByteBudget
-            candidate.chatID = chat.id
-            candidate.permission = queuedInput?.permission ?? permission
-            candidate.workingDirectory = store.workspace.courseRoot.appendingPathComponent(notebook.rootPrefix, isDirectory: true).path
+            let byteBudget = NotesProviderTransport.supportsNativeNotebookSession(configuration.provider) ? nil : value.chats[i].conversationByteBudget
+            let contextChatID = chat.id
+            let contextProfile = value.profile
+            let contextMessages = value.chats[i].messages
+            let contextPermission = queuedInput?.permission ?? permission
+            let workingDirectory = store.workspace.courseRoot.appendingPathComponent(notebook.rootPrefix, isDirectory: true).path
+            var sourceDigests: [String: String] = [:]
             for attachment in allAttachments where attachment.isImage || attachment.isPDF {
-                candidate.sourceDigests["attachment:" + attachment.id] = NotebookSourceImage.digest(try store.workspace.readStorage(attachment.storagePrefix + "/original"))
+                sourceDigests["attachment:" + attachment.id] = NotebookSourceImage.digest(try store.workspace.readStorage(attachment.storagePrefix + "/original"))
             }
-            candidate.webEnabled = queuedInput?.webEnabled ?? webEnabled
-            candidate.nativeWebSearch = configuration.provider.supportsNativeWebSearch
-            _ = try candidate.prompt()
+            let useWeb = queuedInput?.webEnabled ?? webEnabled
+            let nativeWebSearch = configuration.provider.supportsNativeWebSearch
             try save(value, id: notebook.id)
             let run = RunKey(notebookID: notebook.id, chatID: chat.id)
             runs[run] = RunState()
             report("Leyendo el cuaderno…", run: run)
             error = nil
-            var request = candidate
-            for path in request.documents.keys.sorted() { report("Leyendo · \(path)", run: run, detail: path, kind: .tool) }
             let generate = self.generate
             workers[run] = Task { [weak self] in
                 guard let self else { return }
@@ -571,6 +575,29 @@ final class NotebookAssistantController: ObservableObject {
                     self.advanceQueue(notebook, chatID: chat.id)
                 }
                 do {
+                    let preparation = Task.detached(priority: .userInitiated) { [sourceDigests] in
+                        try Task.checkCancellation()
+                        var request = NotebookTextRequest(notebook: notebook, profile: contextProfile, messages: contextMessages, currentDocument: document, texts: texts, language: language, libraryFiles: libraryFiles)
+                        request.conversationByteBudget = byteBudget
+                        request.chatID = contextChatID
+                        request.permission = contextPermission
+                        request.workingDirectory = workingDirectory
+                        request.sourceDigests = sourceDigests
+                        request.webEnabled = useWeb
+                        request.nativeWebSearch = nativeWebSearch
+                        try Task.checkCancellation()
+                        _ = try request.prompt()
+                        return request
+                    }
+                    var request = try await withTaskCancellationHandler {
+                        try await preparation.value
+                    } onCancel: {
+                        preparation.cancel()
+                    }
+                    try Task.checkCancellation()
+                    for path in request.documents.keys.sorted() {
+                        self.report("Leyendo · \(path)", run: run, detail: path, kind: .tool)
+                    }
                     var redundantRounds = 0
                     var automaticContinuationSent = false
                     var repairRounds = 0
@@ -876,7 +903,7 @@ extension Workbench {
             assistant.permissionProvider = { [weak ai] in ai?.providerSettings.editAutonomy ?? .review }
             var disk = try projects.texts(notebook.id)
             var effective = disk
-            for (path, text) in drafts where projects.owner(of: path)?.id == notebook.id && hasDraft(for: path) { effective[path] = text }
+            for path in drafts.keys where projects.owner(of: path)?.id == notebook.id && hasDraft(for: path) { effective[path] = drafts[path] }
             for (path, editor) in latexEditors where projects.owner(of: path)?.id == notebook.id && editor.dirty { effective[path] = editor.source }
             let snapshot = effective
             assistant.send(notebook: notebook, document: item == nil ? selectedLibraryPath : item?.document, texts: snapshot, configuration: item?.configuration ?? ai.providerSettings.selected, chatID: chatID, queuedInput: item, webEnabled: notebookWebEnabled, permission: ai.providerSettings.editAutonomy ?? .review, beforeCommand: { [weak self] in
@@ -925,15 +952,15 @@ extension Workbench {
     func refreshProjectFiles(_ paths: [String]) {
         guard let workspace else { return }
         do {
-            notes = try workspace.noteNames(); libraryFiles = try workspace.fileNames(); folders = try workspace.folderNames()
+            try refreshLibraryContents()
             mapContentChanged(paths)
-            let previousTexts = drafts
+            let previousTexts = paths.map { drafts[$0] ?? "" }
             for path in paths {
                 let text = notes.contains(path) ? try workspace.readNote(path) : nil
                 drafts[path] = text; bases[path] = text
             }
-            for path in paths {
-                synchronizeDocumentImages(previous: previousTexts[path] ?? "", current: drafts[path] ?? "", note: path)
+            for (path, previous) in zip(paths, previousTexts) {
+                synchronizeDocumentImages(previous: previous, current: drafts[path] ?? "", note: path)
             }
             persistDrafts()
             documentWorkspace.retainPaths(Set(libraryFiles.filter { projects?.owner(of: $0)?.archivedAt == nil }))
@@ -972,7 +999,7 @@ extension Workbench {
         var path = stem + ".md", index = 2
         while notes.contains(path) { path = stem + " (\(index)).md"; index += 1 }
         try workspace.createNote(path, text: "# \(title)\n\n")
-        notes = try workspace.noteNames(); folders = try workspace.folderNames()
+        try refreshLibraryContents()
         return path
     }
 }

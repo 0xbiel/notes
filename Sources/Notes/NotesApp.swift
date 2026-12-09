@@ -2,6 +2,31 @@ import SwiftUI
 import Combine
 import LectureCore
 
+@MainActor
+struct MarkdownDrafts {
+    @Observable
+    fileprivate final class Entry {
+        var text: String?
+        init(_ text: String) { self.text = text }
+    }
+
+    private var entries: [String: Entry] = [:]
+
+    var keys: [String] { Array(entries.keys) }
+
+    subscript(path: String) -> String? {
+        get { entries[path]?.text }
+        set {
+            if let entry = entries[path] {
+                entry.text = newValue
+                if newValue == nil { entries.removeValue(forKey: path) }
+            } else if let newValue {
+                entries[path] = Entry(newValue)
+            }
+        }
+    }
+}
+
 @main
 struct NotesApp: App {
     @StateObject private var model = Workbench()
@@ -99,7 +124,7 @@ final class Workbench: ObservableObject {
         didSet { if layout != oldValue, !selectingWorkspaceTab { documentWorkspace.setMode(layout) } }
     }
     @Published var documentWorkspace = DocumentWorkspace() {
-        didSet { if !restoringDocumentWorkspace { persistDocumentWorkspace() } }
+        didSet { if !restoringDocumentWorkspace, documentWorkspace != oldValue { persistDocumentWorkspace() } }
     }
     var restoringDocumentWorkspace = true
     var selectingWorkspaceTab = false
@@ -110,12 +135,14 @@ final class Workbench: ObservableObject {
     @Published var selectedNotebookID = "derecho"
     @Published var notebookRevealRequest = 0
     @Published var selectedNote: String?
-    @Published var draftText = ""
+    var draftText: String { selectedNote.flatMap { drafts[$0] } ?? "" }
     @Published var previewHeading: String?
-    @Published var draftVersion = 0
     @Published var statusText = ""
-    var drafts: [String: String] = [:]
+    var drafts = MarkdownDrafts()
+    var openNoteSnapshots: [String: OpenNoteSnapshot] = [:]
     var autosaveTasks: [String: Task<Void, Never>] = [:]
+    static let draftArchiveFile = "editor-drafts.json"
+    var durableDraftArchive: (contents: DraftArchive, version: OpenNoteSnapshot.FileVersion)?
     var bases: [String: String] = [:]
     var editor: NotebookEditor?
     var workspace: SafeWorkspace?
@@ -175,8 +202,6 @@ final class Workbench: ObservableObject {
                     .map { $0 || $1 }.removeDuplicates()
                     .sink { [weak self] active in self?.dictationActive = active }
             }
-            notes = try workspace.noteNames()
-            folders = try workspace.folderNames()
             editor = try NotebookEditor(workspace: workspace)
             if let editor {
                 ai = try AIController(workspace: workspace, editor: editor)
@@ -190,11 +215,20 @@ final class Workbench: ObservableObject {
                 }
                 media?.onTranscriptUpdate = { [weak self] job in self?.receiveDictation(job) }
             }
-            if FileManager.default.fileExists(atPath: workspace.storageRoot.appendingPathComponent("editor-drafts.json").path) {
-                let archive = try JSONDecoder().decode(DraftArchive.self, from: workspace.readStorage("editor-drafts.json"))
+            let draftArchiveURL = workspace.storageRoot.appendingPathComponent(Self.draftArchiveFile)
+            if FileManager.default.fileExists(atPath: draftArchiveURL.path) {
+                let version = OpenNoteSnapshot.FileVersion(draftArchiveURL)
+                let archive = try JSONDecoder().decode(DraftArchive.self, from: workspace.readStorage(Self.draftArchiveFile))
                 for name in archive.drafts.keys { _ = try workspace.noteURL(name) }
                 for name in archive.bases.keys { _ = try workspace.noteURL(name) }
-                drafts = archive.drafts; bases = archive.bases
+                var pending = DraftArchive(drafts: [:], bases: [:])
+                for (path, text) in archive.drafts where text != archive.bases[path] {
+                    drafts[path] = text
+                    bases[path] = archive.bases[path]
+                    pending.drafts[path] = text
+                    pending.bases[path] = archive.bases[path]
+                }
+                if let version, version == OpenNoteSnapshot.FileVersion(draftArchiveURL) { durableDraftArchive = (pending, version) }
             }
             if FileManager.default.fileExists(atPath: workspace.storageRoot.appendingPathComponent("notebooks.json").path) {
                 notebooks = try JSONDecoder().decode([Notebook].self, from: workspace.readStorage("notebooks.json"))
@@ -202,7 +236,7 @@ final class Workbench: ObservableObject {
             try loadNotebookOrdering()
             let projects = try NotebookProjectStore(workspace: workspace, notebooks: notebooks)
             self.projects = projects
-            notes = try workspace.noteNames(); libraryFiles = try workspace.fileNames(); folders = try workspace.folderNames()
+            try refreshLibraryContents()
             assistant = try NotebookAssistantController(store: projects)
             assistant?.onLibraryChange = { [weak self] paths in self?.refreshProjectFiles(paths) }
             maps = NotebookMapController(workspace: workspace)
@@ -211,7 +245,7 @@ final class Workbench: ObservableObject {
                 self?.dispatchNotebookPrompt(notebook: notebook, chatID: chatID, item: item)
             }
             try loadTrash()
-            for notebook in notebooks { try projects.capture(notebook.id, summary: "Inicio") }
+            try projects.captureAll(summary: "Inicio")
             projects.installWriteTracking()
             try reconcileProjectHistory()
             media?.createNotebookTarget = { [weak self] notebook in
@@ -220,8 +254,10 @@ final class Workbench: ObservableObject {
             }
             sessions = try workspace.loadSessions()
             selectedNotebookID = activeNotebooks.first?.id ?? ""
-            if let session = sessions.first(where: { visibleNotes.contains($0.targetNote) }) { select(session.id) }
-            if let first = visibleNotes.first(where: { $0.hasPrefix("Tema 1") }) ?? visibleNotes.first { openNote(first) }
+            let visible = visibleNotes
+            let visiblePaths = Set(visible)
+            if let session = sessions.first(where: { visiblePaths.contains($0.targetNote) }) { select(session.id) }
+            if let first = visible.first(where: { $0.hasPrefix("Tema 1") }) ?? visible.first { openNote(first) }
             else { selectedNote = nil; selectedNotebookID = activeNotebooks.first?.id ?? "" }
             restoreDocumentWorkspace()
             // Only someone opening their own, still empty library is new; a workspace handed in is not.

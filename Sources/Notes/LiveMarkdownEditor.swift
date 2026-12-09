@@ -2,14 +2,69 @@ import AppKit
 import SwiftUI
 import LectureCore
 
+private struct MarkdownRangeIndex {
+    private let ranges: [NSRange]
+    private let furthestEnd: [Int]
+
+    init(_ ranges: [NSRange] = []) {
+        self.ranges = ranges.sorted { $0.location < $1.location }
+        var end = 0
+        furthestEnd = self.ranges.map { range in
+            end = max(end, NSMaxRange(range))
+            return end
+        }
+    }
+
+    static func contains(_ selection: NSRange, in context: NSRange) -> Bool {
+        guard selection.location != NSNotFound else { return false }
+        if selection.length == 0 {
+            return selection.location >= context.location && selection.location <= NSMaxRange(context)
+        }
+        return NSIntersectionRange(selection, context).length > 0
+    }
+
+    func candidates(in range: NSRange) -> ArraySlice<NSRange> {
+        guard range.location != NSNotFound else { return [] }
+        var lower = 0, upper = furthestEnd.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if furthestEnd[middle] < range.location { lower = middle + 1 }
+            else { upper = middle }
+        }
+        let start = lower
+        upper = ranges.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if ranges[middle].location <= NSMaxRange(range) { lower = middle + 1 }
+            else { upper = middle }
+        }
+        return ranges[start..<lower]
+    }
+
+    func overlaps(_ range: NSRange) -> Bool {
+        candidates(in: range).contains { NSIntersectionRange($0, range).length > 0 }
+    }
+
+    func contains(_ location: Int) -> Bool {
+        candidates(in: NSRange(location: location, length: 0)).contains { NSLocationInRange(location, $0) }
+    }
+
+    func visible(at selection: NSRange) -> [NSRange] {
+        candidates(in: selection).filter { Self.contains(selection, in: $0) }
+    }
+}
+
 @MainActor private final class FoldingLayoutManager: NSLayoutManager, @preconcurrency NSLayoutManagerDelegate {
     var math: [Int: RenderedMarkdownMath] = [:]
     var images: [Int: RenderedMarkdownImage] = [:]
     var html: [Int: RenderedMarkdownHTML] = [:]
     private var foldedLength = 0
+    private var foldedIndex = MarkdownRangeIndex()
     var foldedRanges: [NSRange] = [] {
         didSet {
-            guard foldedRanges != oldValue, let textStorage else { return }
+            guard foldedRanges != oldValue else { return }
+            foldedIndex = MarkdownRangeIndex(foldedRanges)
+            guard let textStorage else { return }
             // Only what was folded or unfolded is laid out again, not the whole note.
             // A fold that an edit merely moved along with its text is unchanged.
             let full = NSRange(location: 0, length: textStorage.length)
@@ -43,7 +98,7 @@ import LectureCore
         var changed = false
         for index in properties.indices {
             if math[charIndexes[index]] != nil || images[charIndexes[index]] != nil || html[charIndexes[index]] != nil { properties[index] = .controlCharacter; changed = true }
-            else if foldedRanges.contains(where: { NSLocationInRange(charIndexes[index], $0) }) { properties[index].insert(.null); changed = true }
+            else if foldedIndex.contains(charIndexes[index]) { properties[index].insert(.null); changed = true }
         }
         guard changed else { return 0 }
         properties.withUnsafeBufferPointer { buffer in
@@ -108,8 +163,8 @@ import LectureCore
         if stale { sectionState.sections = MarkdownSection.parse(view.string) }
         sectionHost?.isHidden = sectionState.sections.isEmpty
         if sectionState.accent != view.taskAccent { sectionState.accent = view.taskAccent }
-        manager.ensureLayout(for: container)
         if stale || sectionStyle != view.styleGeneration || sectionLayout != view.frame.size || sectionPositions.count != sectionState.sections.count {
+            if !sectionState.sections.isEmpty { manager.ensureLayout(for: container) }
             sectionGeneration = view.sourceGeneration; sectionStyle = view.styleGeneration; sectionLayout = view.frame.size
             sectionPositions = sectionState.sections.map { sectionY($0, view: view) }
         }
@@ -311,7 +366,7 @@ struct LiveMarkdownEditor: NSViewRepresentable {
     }
 }
 
-@MainActor final class MarkdownTextView: NSTextView {
+@MainActor final class MarkdownTextView: NSTextView, @preconcurrency NSTextStorageDelegate {
     private struct CodeBlock {
         let id: String
         let range: NSRange
@@ -343,10 +398,11 @@ struct LiveMarkdownEditor: NSViewRepresentable {
     }
     var taskAccent = NSColor.controlAccentColor {
         didSet {
+            guard taskAccent != oldValue else { return }
             // NSTextView's link attributes override the text-storage foreground.
             linkTextAttributes = [.foregroundColor: taskAccent, .underlineStyle: NSUnderlineStyle.single.rawValue]
             insertionPointColor = taskAccent
-            if taskAccent != oldValue { renderedSource = nil; renderMarkdown() }
+            renderedSource = nil; renderMarkdown()
             needsDisplay = true
         }
     }
@@ -357,12 +413,22 @@ struct LiveMarkdownEditor: NSViewRepresentable {
     var openLink: ((URL) -> Void)?
     private var styling = false
     private var renderedSource: String?
-    /// Advances whenever the rendered text changes.
+    /// Advances when source changes can affect the document outline.
     private(set) var sourceGeneration = 0
     /// Advances whenever a render changes how any paragraph looks.
     private(set) var styleGeneration = 0
     private var renderedSelection = NSRange(location: NSNotFound, length: 0)
     private var renderedEditing = false
+    private var selectionContexts = MarkdownRangeIndex()
+    private static var lineRegexes: [String: NSRegularExpression] = [:]
+    private static let escapedPunctuation = Set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~".utf16)
+    private static let markdownPunctuation = CharacterSet(charactersIn: "\\#>!*_~`<[]|$-")
+    private var plainTailStart: Int?
+    private enum SourceEdit {
+        case single(range: NSRange, delta: Int)
+        case multiple
+    }
+    private var pendingSourceEdit: SourceEdit?
     private var codeBlocks: [CodeBlock] = []
     private var inlineCode: [NSRange] = []
     private(set) var tableBlocks: [MarkdownTableBlock] = []
@@ -371,6 +437,9 @@ struct LiveMarkdownEditor: NSViewRepresentable {
     private(set) var renderedImages: [RenderedMarkdownImage] = []
     private(set) var renderedHTML: [RenderedMarkdownHTML] = []
     private var htmlSupportRanges: [NSRange] = []
+    private var pendingHTMLHeights: Set<ObjectIdentifier> = []
+    private var updatingHTMLHeights = false
+    private var htmlStartupScheduled = false
     var selectedImageLocation: Int?
     var importImage: ((Data, String) throws -> URL)?
     private var imageViews: [MarkdownImageView] = []
@@ -393,6 +462,7 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         let container = NSTextContainer(containerSize: NSSize(width: frame.width, height: CGFloat.greatestFiniteMagnitude))
         storage.addLayoutManager(layout); layout.addTextContainer(container)
         self.init(frame: frame, textContainer: container)
+        storage.delegate = self
         registerForDraggedTypes([.fileURL, .png, .tiff])
         isRichText = false
         allowsUndo = true
@@ -406,6 +476,8 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         drawsBackground = false
         font = .systemFont(ofSize: 16)
         textColor = .labelColor
+        linkTextAttributes = [.foregroundColor: taskAccent, .underlineStyle: NSUnderlineStyle.single.rawValue]
+        insertionPointColor = taskAccent
         isAutomaticQuoteSubstitutionEnabled = false
         isAutomaticDashSubstitutionEnabled = false
         isAutomaticTextReplacementEnabled = false
@@ -810,7 +882,7 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         let kind = language.lowercased()
         guard !kind.isEmpty, !["text", "txt", "plain", "plaintext"].contains(kind) else { return }
         func matches(_ pattern: String) -> [NSTextCheckingResult] {
-            (try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]))?.matches(in: source, range: range) ?? []
+            Self.lineMatches(pattern, in: source, range: range)
         }
         let keywords: [String]
         switch kind {
@@ -836,17 +908,16 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         case "html", "xml": commentPattern = "<!--[\\s\\S]*?-->"
         default: commentPattern = "//[^\\n]*|/\\*[\\s\\S]*?\\*/"
         }
-        let comments = matches(commentPattern).map(\.range).filter { comment in
-            !strings.contains { NSLocationInRange(comment.location, $0) }
-        }
-        let protected = strings + comments
+        let stringRanges = MarkdownRangeIndex(strings)
+        let comments = matches(commentPattern).map(\.range).filter { !stringRanges.contains($0.location) }
+        let protected = MarkdownRangeIndex(strings + comments)
         func isPlainCode(_ range: NSRange) -> Bool {
-            !protected.contains { NSIntersectionRange($0, range).length > 0 }
+            !protected.overlaps(range)
         }
         if !keywords.isEmpty {
             let pattern = "\\b(?:" + keywords.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|") + ")\\b"
-            let options: NSRegularExpression.Options = kind == "sql" ? [.caseInsensitive] : []
-            for match in (try? NSRegularExpression(pattern: pattern, options: options))?.matches(in: source, range: range) ?? [] where isPlainCode(match.range) {
+            let expression = kind == "sql" ? "(?i)" + pattern : pattern
+            for match in matches(expression) where isPlainCode(match.range) {
                 storage.addAttributes([.foregroundColor: NSColor.systemBlue, .font: NSFont.monospacedSystemFont(ofSize: 14, weight: .semibold)], range: match.range)
             }
         }
@@ -865,38 +936,91 @@ struct LiveMarkdownEditor: NSViewRepresentable {
             storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: comment)
         }
     }
+    private static func lineMatches(_ pattern: String, in source: String, range: NSRange) -> [NSTextCheckingResult] {
+        if let regex = lineRegexes[pattern] { return regex.matches(in: source, range: range) }
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) else { return [] }
+        lineRegexes[pattern] = regex
+        return regex.matches(in: source, range: range)
+    }
+
+    func textStorage(_ storage: NSTextStorage, didProcessEditing mask: NSTextStorageEditActions,
+                     range: NSRange, changeInLength delta: Int) {
+        guard mask.contains(.editedCharacters) else { return }
+        pendingSourceEdit = pendingSourceEdit == nil ? .single(range: range, delta: delta) : .multiple
+    }
+
+    private func renderPlainTailEdit(_ edit: SourceEdit?, text: String, active: NSRange, target: NSTextStorage) -> Bool {
+        // The text system moves the existing attributes with an edit. A plain edit
+        // after the last syntax line leaves every cached Markdown range in place.
+        guard let old = renderedSource, let tail = plainTailStart, renderedEditing == liveEditing,
+              case let .single(range, delta) = edit, range.location >= tail,
+              target.length == (old as NSString).length + delta, NSMaxRange(range) <= target.length,
+              selectionContexts.visible(at: renderedSelection) == selectionContexts.visible(at: active) else { return false }
+        let source = text as NSString
+        guard source.rangeOfCharacter(from: Self.markdownPunctuation, range: range).location == NSNotFound else { return false }
+        let paragraph = source.paragraphRange(for: range)
+        guard paragraph.location >= tail else { return false }
+        renderedSource = text
+        renderedSelection = active
+        if paragraph.length > 0 {
+            documentUndo.disableUndoRegistration()
+            target.setAttributes(Self.plainAttributes, range: paragraph)
+            documentUndo.enableUndoRegistration()
+        }
+        typingAttributes = Self.plainAttributes
+        return true
+    }
+
+    private static let plainAttributes: [NSAttributedString.Key: Any] = {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 4
+        return [.font: NSFont.systemFont(ofSize: 16), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]
+    }()
+
     func renderMarkdown() {
         guard !styling, !hasMarkedText(), let target = textStorage else { return }
+        let text = string
+        let active = liveEditing ? selectedRange() : NSRange(location: NSNotFound, length: 0)
+        let sourceEdit = pendingSourceEdit
+        pendingSourceEdit = nil
+        let sourceChanged = sourceEdit != nil || renderedSource != text
+        let unfoldsCode = !collapsedBlocks.isEmpty && codeBlocks.contains {
+            collapsedBlocks.contains($0.id) && NSLocationInRange(active.location, $0.body)
+        }
+        if !sourceChanged && renderedEditing == liveEditing {
+            guard renderedSelection != active else { return }
+            if !unfoldsCode && selectionContexts.visible(at: renderedSelection) == selectionContexts.visible(at: active) {
+                renderedSelection = active
+                return
+            }
+        }
         styling = true
         defer { styling = false; (enclosingScrollView as? MarkdownScrollView)?.scheduleSectionRefresh() }
-        let source = string as NSString
+        if sourceChanged && !unfoldsCode && renderPlainTailEdit(sourceEdit, text: text, active: active, target: target) { return }
+        let source = text as NSString
         let full = NSRange(location: 0, length: source.length)
-        let active = liveEditing ? selectedRange() : NSRange(location: NSNotFound, length: 0)
-        guard renderedSource != string || renderedSelection != active || renderedEditing != liveEditing else { return }
-        if renderedSource != string { sourceGeneration += 1 }
-        renderedSource = string; renderedSelection = active; renderedEditing = liveEditing
+        if sourceChanged { sourceGeneration += 1 }
+        renderedSource = text; renderedSelection = active; renderedEditing = liveEditing
         // Styled on a copy and then compared, so moving the caret or typing only
         // touches the paragraphs whose appearance changed. Restyling the note
         // itself would lay out every page again on each keystroke.
-        let storage = NSTextStorage(string: string)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 4
-        paragraph.paragraphSpacing = 0
+        let storage = NSTextStorage(string: text)
+        let plainAttributes = Self.plainAttributes
         // Attribute edits are presentation only and never enter the undo stack.
         documentUndo.disableUndoRegistration()
         storage.beginEditing()
-        storage.setAttributes([.font: NSFont.systemFont(ofSize: 16), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph], range: full)
+        storage.setAttributes(plainAttributes, range: full)
+        var contexts: Set<NSRange> = []
         func visible(_ range: NSRange) -> Bool {
-            guard active.location != NSNotFound else { return false }
-            if active.length == 0 { return active.location >= range.location && active.location <= NSMaxRange(range) }
-            return NSIntersectionRange(active, range).length > 0
+            contexts.insert(range)
+            return MarkdownRangeIndex.contains(active, in: range)
         }
         func hide(_ range: NSRange, context: NSRange, force: Bool = false) {
             guard range.length > 0, force || !visible(context) else { return }
             storage.addAttributes([.font: NSFont.systemFont(ofSize: 0.01), .foregroundColor: NSColor.clear], range: range)
         }
         func matches(_ pattern: String) -> [NSTextCheckingResult] {
-            (try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]))?.matches(in: string, range: full) ?? []
+            Self.lineMatches(pattern, in: text, range: full)
         }
         // Keep the source intact; use paragraph space for the header and inset body.
         var blocks: [CodeBlock] = []
@@ -908,16 +1032,24 @@ struct LiveMarkdownEditor: NSViewRepresentable {
             return CodeBlock(id: base + "\u{0}" + String(ordinal), range: range, opening: opening,
                              body: body, closing: closing, language: language)
         }
-        let htmlDocument = MarkdownHTML.parse(string)
-        let htmlRanges = htmlDocument.blocks.map(\.range) + htmlDocument.supportRanges
+        func contains(_ literal: String, caseInsensitive: Bool = false) -> Bool {
+            let options: NSString.CompareOptions = caseInsensitive ? [.literal, .caseInsensitive] : .literal
+            return source.range(of: literal, options: options).location != NSNotFound
+        }
+        let hasTags = contains("<")
+        let hasFence = contains("```") || contains("~~~")
+        let htmlDocument = hasTags || (hasFence && (contains("html-ui", caseInsensitive: true) || contains("notebook-ui", caseInsensitive: true)))
+            ? MarkdownHTML.parse(text) : nil
+        let htmlRanges = htmlDocument.map { $0.blocks.map(\.range) + $0.supportRanges } ?? []
         let showHTML = !liveEditing && rendersEmbeddedHTML
-        let commentRanges = MarkdownComments.ranges(in: string)
+        let commentRanges = hasTags && contains("<!--") ? MarkdownComments.ranges(in: text) : []
+        let excludedFenceRanges = MarkdownRangeIndex(commentRanges + (showHTML ? htmlRanges : []))
         var opening: (offset: Int, length: Int, language: String)?
         var offset = 0
-        for line in string.components(separatedBy: "\n") {
+        for line in hasFence ? text.components(separatedBy: "\n") : [] {
             let count = line.utf16.count
             let fence = line.trimmingCharacters(in: .whitespaces)
-            if (commentRanges + (showHTML ? htmlRanges : [])).contains(where: { offset >= $0.location && offset < NSMaxRange($0) }) { offset += count + 1; continue }
+            if excludedFenceRanges.contains(offset) { offset += count + 1; continue }
             if let start = opening, fence.hasPrefix("```"), String(fence.dropFirst(3)).trimmingCharacters(in: .whitespaces).isEmpty {
                 blocks.append(codeBlock(range: NSRange(location: start.offset, length: offset + count - start.offset),
                                         opening: NSRange(location: start.offset, length: start.length),
@@ -945,8 +1077,10 @@ struct LiveMarkdownEditor: NSViewRepresentable {
                 }
             }
         }
-        var codeRanges = blocks.map(\.range) + commentRanges + htmlRanges
-        tableBlocks = MarkdownTables.blocks(in: string).filter { block in !(commentRanges + htmlRanges).contains { NSIntersectionRange($0, block.range).length > 0 } }
+        let nonTableRanges = commentRanges + htmlRanges
+        let nonTableIndex = MarkdownRangeIndex(nonTableRanges)
+        tableBlocks = contains("|") || (hasTags && contains("<table", caseInsensitive: true))
+            ? MarkdownTables.blocks(in: text).filter { !nonTableIndex.overlaps($0.range) } : []
         renderedTables = []
         for block in tableBlocks {
             let firstLine = NSIntersectionRange(source.lineRange(for: NSRange(location: block.range.location, length: 0)), block.range)
@@ -959,13 +1093,15 @@ struct LiveMarkdownEditor: NSViewRepresentable {
             let strut = NSMutableParagraphStyle(); strut.minimumLineHeight = layout.height + (liveEditing ? 44 : 8); strut.maximumLineHeight = strut.minimumLineHeight
             storage.addAttribute(.paragraphStyle, value: strut, range: firstLine)
         }
-        codeRanges += tableBlocks.map(\.range)
-        var mathRanges: [NSRange] = []
+        let blockRanges = blocks.map(\.range) + nonTableRanges + tableBlocks.map(\.range)
+        let blockIndex = MarkdownRangeIndex(blockRanges)
+        var mathIndex = MarkdownRangeIndex()
         var inlineCodeRanges: [NSRange] = []
+        var inlineCodeIndex = MarkdownRangeIndex()
         func inCode(_ range: NSRange) -> Bool {
-            codeRanges.contains {
-                NSIntersectionRange($0, range).length > 0 && !(inlineCodeRanges.contains($0) && range.location < $0.location && NSMaxRange(range) > NSMaxRange($0))
-            } || mathRanges.contains {
+            blockIndex.overlaps(range) || inlineCodeIndex.candidates(in: range).contains {
+                NSIntersectionRange($0, range).length > 0 && !(range.location < $0.location && NSMaxRange(range) > NSMaxRange($0))
+            } || mathIndex.candidates(in: range).contains {
                 NSIntersectionRange($0, range).length > 0 && !(range.location <= $0.location && NSMaxRange(range) >= NSMaxRange($0))
             }
         }
@@ -990,7 +1126,7 @@ struct LiveMarkdownEditor: NSViewRepresentable {
                 hide(closing, context: closing, force: collapsedBlocks.contains(block.id))
             }
             hide(block.opening, context: block.opening, force: collapsedBlocks.contains(block.id))
-            highlightCode(in: block.body, language: block.language, source: string, storage: storage)
+            highlightCode(in: block.body, language: block.language, source: text, storage: storage)
         }
         renderedRules = []
         for match in matches(#"^[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$"#) where !inCode(match.range) && !visible(match.range) {
@@ -1042,24 +1178,29 @@ struct LiveMarkdownEditor: NSViewRepresentable {
                 storage.addAttribute(.kern, value: 3, range: NSRange(location: match.range.location, length: 1))
                 storage.addAttribute(.kern, value: 3, range: NSRange(location: NSMaxRange(match.range) - 1, length: 1))
             }
-            codeRanges.append(match.range)
             inlineCodeRanges.append(match.range)
         }
-        let mathSpans = MarkdownMath.spans(in: string, excluding: codeRanges)
-        mathRanges = mathSpans.map(\.range)
+        inlineCodeIndex = MarkdownRangeIndex(inlineCodeRanges)
+        let codeRanges = blockRanges + inlineCodeRanges
+        let mathSpans = contains("$") || contains("\\(") || contains("\\[")
+            ? MarkdownMath.spans(in: text, excluding: codeRanges) : []
+        mathIndex = MarkdownRangeIndex(mathSpans.map(\.range))
         // CommonMark escapes are presentation syntax, not visible backslashes.
         // Consume pairs so a literal escaped backslash cannot escape the next mark.
-        let punctuation = Set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~".utf16)
         var escapes: [NSRange] = []
         var escapeIndex = 0
         while escapeIndex + 1 < source.length {
+            let tail = NSRange(location: escapeIndex, length: source.length - escapeIndex - 1)
+            let slash = source.range(of: "\\", options: .literal, range: tail)
+            guard slash.location != NSNotFound else { break }
+            escapeIndex = slash.location
             let pair = NSRange(location: escapeIndex, length: 2)
-            if source.character(at: escapeIndex) == 92, punctuation.contains(source.character(at: escapeIndex + 1)), !inCode(pair) {
+            if Self.escapedPunctuation.contains(source.character(at: escapeIndex + 1)), !inCode(pair) {
                 escapes.append(pair)
                 escapeIndex += 2
             } else { escapeIndex += 1 }
         }
-        let formatSource = NSMutableString(string: string)
+        let formatSource = NSMutableString(string: text)
         for span in mathSpans {
             let masked = source.substring(with: span.range).utf16.map { $0 == 10 ? "\n" : " " }.joined()
             formatSource.replaceCharacters(in: span.range, with: masked)
@@ -1067,7 +1208,7 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         for range in inlineCodeRanges { formatSource.replaceCharacters(in: range, with: String(repeating: " ", count: range.length)) }
         for escape in escapes { formatSource.replaceCharacters(in: escape, with: "  ") }
         func formatMatches(_ pattern: String) -> [NSTextCheckingResult] {
-            (try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]))?.matches(in: formatSource as String, range: full) ?? []
+            Self.lineMatches(pattern, in: formatSource as String, range: full)
         }
         let boldItalic = NSFontManager.shared.convert(.systemFont(ofSize: 16), toHaveTrait: [.boldFontMask, .italicFontMask])
         let formats: [(String, NSAttributedString.Key, Any, Int)] = [
@@ -1099,7 +1240,7 @@ struct LiveMarkdownEditor: NSViewRepresentable {
                 formatSource.replaceCharacters(in: NSRange(location: NSMaxRange(match.range) - count, length: count), with: mask)
             }
         }
-        for span in InlineUnderline.spans(in: string, excluding: codeRanges) {
+        for span in hasTags ? InlineUnderline.spans(in: text, excluding: codeRanges) : [] {
             storage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: span.content)
             hide(span.opening, context: span.range)
             hide(span.closing, context: span.range)
@@ -1127,7 +1268,7 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         renderedMath = []
         for span in mathSpans where !visible(span.range) {
             let font = storage.attribute(.font, at: span.range.location, effectiveRange: nil) as? NSFont
-            guard let original = MarkdownMathRenderer.render(span, source: string, fontSize: span.display ? 20 : (font?.pointSize ?? 16)) else { continue }
+            guard let original = MarkdownMathRenderer.render(span, source: text, fontSize: span.display ? 20 : (font?.pointSize ?? 16)) else { continue }
             let availableWidth = (textContainer?.containerSize.width ?? 680) - 2 * (textContainer?.lineFragmentPadding ?? 5) - 2
             let render = original.fitting(width: availableWidth)
             renderedMath.append(render)
@@ -1143,7 +1284,7 @@ struct LiveMarkdownEditor: NSViewRepresentable {
                 storage.addAttribute(.paragraphStyle, value: style, range: source.lineRange(for: span.range))
             }
         }
-        renderedImages = MarkdownImageRenderer.render(source: string, directory: imageDirectory, root: imageRoot, width: textContainer?.containerSize.width ?? 680).filter { !inCode(NSRange(location: $0.range.location, length: 1)) }
+        renderedImages = MarkdownImageRenderer.render(source: text, directory: imageDirectory, root: imageRoot, width: textContainer?.containerSize.width ?? 680).filter { !inCode(NSRange(location: $0.range.location, length: 1)) }
         for image in renderedImages {
             storage.addAttribute(.foregroundColor, value: NSColor.clear, range: image.range)
             let style = NSMutableParagraphStyle(); style.minimumLineHeight = image.size.height + 16; style.paragraphSpacing = 8
@@ -1165,31 +1306,34 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         }
         previousImageViews.filter { !retainedImageViews.contains(ObjectIdentifier($0)) }.forEach { $0.removeFromSuperview() }
         (layoutManager as? FoldingLayoutManager)?.math = Dictionary(uniqueKeysWithValues: renderedMath.map { ($0.span.range.location, $0) })
-        let previousHTML = renderedHTML
+        let previousHTML = Dictionary(uniqueKeysWithValues: renderedHTML.map { ($0.block.id, $0.view) })
         renderedHTML = []
-        htmlSupportRanges = showHTML ? htmlDocument.supportRanges : []
+        htmlSupportRanges = showHTML ? htmlDocument?.supportRanges ?? [] : []
         let hiddenHTML = NSMutableParagraphStyle(); hiddenHTML.minimumLineHeight = 0.01; hiddenHTML.maximumLineHeight = 0.01
-        if showHTML {
+        if showHTML, let htmlDocument {
             let width = max(80, (textContainer?.containerSize.width ?? frame.width) - 2 * (textContainer?.lineFragmentPadding ?? 5))
-            for block in htmlDocument.blocks where (try? NotebookCustomUI.validate(block.source)) != nil {
-                let view = previousHTML.first { $0.block.id == block.id }?.view ?? MarkdownHTMLView()
+            let blocks = htmlDocument.blocks.filter { (try? NotebookCustomUI.validate($0.source)) != nil }
+            for block in blocks {
+                let view = previousHTML[block.id] ?? MarkdownHTMLView()
                 let render = RenderedMarkdownHTML(block: block, view: view, size: NSSize(width: width, height: view.contentHeight))
                 renderedHTML.append(render)
                 storage.addAttributes([.font: NSFont.systemFont(ofSize: 0.01), .foregroundColor: NSColor.clear, .paragraphStyle: hiddenHTML], range: block.range)
-                let firstLine = source.lineRange(for: NSRange(location: block.range.location, length: 0))
-                let strut = NSMutableParagraphStyle(); strut.minimumLineHeight = render.size.height + 12; strut.maximumLineHeight = strut.minimumLineHeight
-                storage.addAttribute(.paragraphStyle, value: strut, range: NSIntersectionRange(firstLine, block.range))
+                applyHTMLParagraphHeight(render, to: storage, source: source)
                 if view.superview == nil { addSubview(view) }
-                view.heightChanged = { [weak self] in self?.refreshHTMLLayout() }
+                view.waitsForHostLayout = true
+                view.heightChanged = { [weak self, weak view] in
+                    if let view { self?.scheduleHTMLLayout(for: view) }
+                }
                 view.configure(source: htmlDocument.styles + block.source + htmlDocument.scripts,
-                    dark: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua, accent: taskAccent)
+                    dark: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua, accent: taskAccent,
+                    defersInitialLoad: blocks.count > 8)
             }
             for range in htmlSupportRanges {
                 storage.addAttributes([.font: NSFont.systemFont(ofSize: 0.01), .foregroundColor: NSColor.clear, .paragraphStyle: hiddenHTML], range: range)
             }
         }
         let retainedHTML = Set(renderedHTML.map { ObjectIdentifier($0.view) })
-        for render in previousHTML where !retainedHTML.contains(ObjectIdentifier(render.view)) { render.view.stop(); render.view.removeFromSuperview() }
+        for view in previousHTML.values where !retainedHTML.contains(ObjectIdentifier(view)) { view.stop(); view.removeFromSuperview() }
         (layoutManager as? FoldingLayoutManager)?.html = Dictionary(uniqueKeysWithValues: renderedHTML.map { ($0.block.range.location, $0) })
         for range in commentRanges where !visible(range) {
             hide(range, context: range)
@@ -1199,6 +1343,15 @@ struct LiveMarkdownEditor: NSViewRepresentable {
                 hidden.minimumLineHeight = 0.01; hidden.maximumLineHeight = 0.01
                 storage.addAttribute(.paragraphStyle, value: hidden, range: range)
             }
+        }
+        selectionContexts = MarkdownRangeIndex(Array(contexts))
+        let lastSyntax = source.rangeOfCharacter(from: Self.markdownPunctuation, options: .backwards)
+        if lastSyntax.location == NSNotFound { plainTailStart = 0 }
+        else if blockRanges.contains(where: { NSMaxRange($0) == source.length }) { plainTailStart = nil }
+        else {
+            let remainder = NSRange(location: NSMaxRange(lastSyntax), length: source.length - NSMaxRange(lastSyntax))
+            let newline = source.range(of: "\n", options: .literal, range: remainder)
+            plainTailStart = newline.location == NSNotFound ? nil : NSMaxRange(newline)
         }
         storage.endEditing()
         var changed: [NSRange] = []
@@ -1230,17 +1383,96 @@ struct LiveMarkdownEditor: NSViewRepresentable {
         }
         needsDisplay = true
         window?.invalidateCursorRects(for: self)
-        typingAttributes = [.font: NSFont.systemFont(ofSize: 16), .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]
+        typingAttributes = plainAttributes
         syncVisualTableControls()
         positionHTMLViews()
+        scheduleHTMLStartup()
     }
-    private func refreshHTMLLayout() {
-        renderedSource = nil
-        renderMarkdown()
-        if let textContainer { layoutManager?.ensureLayout(for: textContainer) }
-        sizeToFit()
-        positionHTMLViews()
-        if let scroll = enclosingScrollView { scroll.reflectScrolledClipView(scroll.contentView) }
+
+    private func scheduleHTMLStartup(after delay: TimeInterval = 0.016) {
+        guard !htmlStartupScheduled, renderedHTML.contains(where: { $0.view.hasPendingLoad }) else { return }
+        htmlStartupScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            self?.startHTMLBatch()
+        }
+    }
+
+    private func startHTMLBatch() {
+        htmlStartupScheduled = false
+        let viewport = visibleRect
+        let pending = renderedHTML.map(\.view).filter(\.hasPendingLoad)
+        let visible = pending.filter { viewport.intersects($0.frame) }
+        let quietDelay = SidebarScrollActivity.delayRemaining(in: window)
+        if visible.isEmpty && quietDelay > 0 {
+            scheduleHTMLStartup(after: max(0.016, quietDelay))
+            return
+        }
+        // Creating a WebView can take longer than the batch budget by itself.
+        // Leave offscreen work until the sidebar in this window has settled.
+        let ordered = quietDelay > 0 ? visible : visible + pending.filter { !viewport.intersects($0.frame) }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .milliseconds(12))
+        // Every block starts, with visible blocks first and a chance for AppKit
+        // to draw or handle input between batches.
+        for view in ordered {
+            view.startPendingLoad()
+            if clock.now >= deadline { break }
+        }
+        scheduleHTMLStartup()
+    }
+
+    private func applyHTMLParagraphHeight(_ render: RenderedMarkdownHTML, to storage: NSTextStorage, source: NSString) {
+        let firstLine = source.lineRange(for: NSRange(location: render.block.range.location, length: 0))
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = render.size.height + 12
+        style.maximumLineHeight = style.minimumLineHeight
+        storage.addAttribute(.paragraphStyle, value: style, range: NSIntersectionRange(firstLine, render.block.range))
+    }
+
+    private func scheduleHTMLLayout(for view: MarkdownHTMLView) {
+        pendingHTMLHeights.insert(ObjectIdentifier(view))
+        guard !updatingHTMLHeights else { return }
+        updatingHTMLHeights = true
+        DispatchQueue.main.async { [weak self] in self?.applyPendingHTMLLayout() }
+    }
+
+    private func applyPendingHTMLLayout() {
+        updatingHTMLHeights = false
+        let pending = pendingHTMLHeights
+        pendingHTMLHeights.removeAll()
+        guard let storage = textStorage, let manager = layoutManager as? FoldingLayoutManager else { return }
+        // A WebKit measurement changes one paragraph, never the document syntax.
+        // Apply the reports together so a note with many embeds reflows once per batch.
+        let source = storage.string as NSString
+        var changed: [NSRange] = []
+        var measured: [MarkdownHTMLView] = []
+        storage.beginEditing()
+        for index in renderedHTML.indices {
+            let existing = renderedHTML[index]
+            guard pending.contains(ObjectIdentifier(existing.view)), existing.view.hasMeasuredContent,
+                  NSMaxRange(existing.block.range) <= storage.length else { continue }
+            measured.append(existing.view)
+            let height = existing.view.contentHeight
+            guard height != existing.size.height else { continue }
+            let updated = RenderedMarkdownHTML(block: existing.block, view: existing.view,
+                size: NSSize(width: existing.size.width, height: height))
+            renderedHTML[index] = updated
+            manager.html[existing.block.range.location] = updated
+            applyHTMLParagraphHeight(updated, to: storage, source: source)
+            changed.append(NSRange(location: existing.block.range.location, length: 1))
+        }
+        storage.endEditing()
+        if !changed.isEmpty {
+            styleGeneration += 1
+            for range in changed { manager.invalidateLayout(forCharacterRange: range, actualCharacterRange: nil) }
+            positionHTMLViews()
+            sizeToFit()
+            if let scroll = enclosingScrollView {
+                scroll.reflectScrolledClipView(scroll.contentView)
+                (scroll as? MarkdownScrollView)?.scheduleSectionRefresh()
+            }
+        }
+        for view in measured { view.revealMeasuredContent() }
     }
     private func positionHTMLViews() {
         guard !renderedHTML.isEmpty, let layoutManager, let textContainer else { return }

@@ -2,6 +2,22 @@ import XCTest
 @testable import LectureCore
 
 final class NotebookCustomizationTests: XCTestCase {
+    func testDocumentRankingPreservesPriorityAndCountsDistinctOverlappingTerms() {
+        let texts = [
+            "Current.md": "No matching terms",
+            "Recent.md": "No matching terms",
+            "Z-Match.md": "La CONTABILIDAD y la ACCIO\u{301}N",
+            "B-Match.md": "Acción y contabilidad",
+            "A-Repeated.md": "acción acción acción",
+            "A-Tie.md": "contabilidad"
+        ]
+        let request = NotebookTextRequest(notebook: .copiedCourse, profile: .init(), messages: [
+            .init(role: "assistant", text: "Edit receipt", files: ["Recent.md"]),
+            .init(role: "user", text: "conta contabilidad contabilidad acción ción")
+        ], currentDocument: "Current.md", texts: texts)
+        XCTAssertEqual(Set(request.documents.keys), ["Current.md", "Recent.md", "B-Match.md", "Z-Match.md"])
+    }
+
     func testInstructionsAndSkillsAreScopedAndAlwaysLoaded() throws {
         let notebook = Notebook(id: "accounting", name: "Contabilidad", rootPrefix: "Cuadernos/Contabilidad")
         let agent = NotebookCustomization.agentPath(notebook)

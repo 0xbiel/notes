@@ -34,7 +34,9 @@ struct LibraryQuickLookView: NSViewRepresentable {
         let view = QLPreviewView(frame: .zero, style: .normal)!
         view.autostarts = false; view.previewItem = url as NSURL; return view
     }
-    func updateNSView(_ view: QLPreviewView, context: Context) { view.previewItem = url as NSURL }
+    func updateNSView(_ view: QLPreviewView, context: Context) {
+        if view.previewItem?.previewItemURL != url { view.previewItem = url as NSURL }
+    }
 }
 enum LibraryFileIcon {
     static func symbol(_ path: String) -> String {

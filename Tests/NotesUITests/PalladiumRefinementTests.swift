@@ -70,6 +70,28 @@ final class PalladiumRefinementTests: XCTestCase {
         XCTAssertEqual(try restored.workspace?.readNote("Inicio.md"), "External revision")
     }
 
+    @MainActor func testDraftArchiveKeepsPendingEditsAndReadsCleanNotesFromDisk() throws {
+        let (model, root) = try environment(); defer { clean(model, root) }
+        let workspace = try XCTUnwrap(model.workspace)
+        try workspace.createNote("Clean.md", text: "Current on disk")
+        let original = model.draftText
+        let legacy = DraftArchive(drafts: ["Inicio.md": "Pending", "Clean.md": "Old clean copy"],
+                                  bases: ["Inicio.md": original, "Clean.md": "Old clean copy"])
+        try workspace.writeStorage("editor-drafts.json", data: JSONEncoder().encode(legacy))
+
+        let restored = Workbench(workspaceRoot: root)
+        defer { restored.autosaveTasks.values.forEach { $0.cancel() }; restored.media?.shutdown(); restored.ai?.stop() }
+        restored.openNote("Inicio.md")
+        XCTAssertEqual(restored.draftText, "Pending")
+        XCTAssertEqual(try workspace.readNote("Inicio.md"), original)
+        restored.changeDraft("Latest pending")
+        let archive = try JSONDecoder().decode(DraftArchive.self, from: workspace.readStorage("editor-drafts.json"))
+        XCTAssertEqual(archive.drafts, ["Inicio.md": "Latest pending"])
+        XCTAssertEqual(archive.bases, ["Inicio.md": original])
+        restored.openNote("Clean.md")
+        XCTAssertEqual(restored.draftText, "Current on disk")
+    }
+
     @MainActor func testUnderlineKeepsSourceRevealsTagsAndLeavesCodeLiteral() throws {
         _ = NSApplication.shared
         let view = MarkdownTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 400))

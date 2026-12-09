@@ -21,7 +21,7 @@ Tests use invented fixtures and cover Markdown preservation, editor state, guard
 
 ## Releases and versioning
 
-`.github/workflows/release.yml` runs on every branch push, `v*` tag push, and manual Actions run. It tests on a macOS runner with Xcode 26 or later (the UI uses the macOS 26 SDK), builds release-mode DMGs for Apple silicon and Intel, verifies their ad-hoc signatures and disk images, and uploads both installers plus `SHA256SUMS.txt` to GitHub Releases. Publishing runs only after all these steps succeed; installers also remain available as Actions artifacts for 14 days. GitHub's built-in token supplies release access; no personal access token is needed. Actions must be enabled for the repository, and organization policies must allow the publishing job's `contents: write` permission.
+`.github/workflows/release.yml` runs on every branch push, `v*` tag push, and manual Actions run. The macOS runner builds and verifies the ad-hoc signed Apple silicon app. It packages the app as a branded disk image and uploads the disk image and `SHA256SUMS.txt` to GitHub Releases. Actions artifacts remain available for 14 days. GitHub's built-in token supplies release access through the publishing job's `contents: write` permission.
 
 `VERSION` is the single source for the numeric app version, initially `0.3.0`. Branch pushes publish prereleases such as `v0.3.0-dev.42.1`, where `42` is the workflow run number and `1` its attempt. A rerun has a new attempt suffix. These builds do not replace the latest stable release. All branches publish, so a feature branch installer may contain unfinished changes; release metadata links to its exact source commit.
 
@@ -33,16 +33,15 @@ git tag v0.3.1
 git push origin v0.3.1
 ```
 
-The tag must exactly match `v` plus `VERSION`; mismatches fail before testing or packaging. Tag releases publish without the prerelease flag and become the latest stable download. Re-running the same stable tag replaces its installer assets. GitHub release notes are generated automatically. Workflow-created development tags use the built-in token and do not trigger recursive workflow runs.
+The tag must exactly match `v` plus `VERSION`; mismatches fail before testing or packaging. Tag releases publish without the prerelease flag and become the latest stable download. Re-running the same stable tag replaces its disk image and checksums. GitHub release notes are generated automatically. Workflow-created development tags use the built-in token and do not trigger recursive workflow runs.
 
-Both local packaging scripts read `VERSION`. CI sets `NOTES_BUILD_NUMBER` to `run.attempt` for `CFBundleVersion`; `CFBundleShortVersionString` remains the numeric version. `NOTES_RELEASE_VERSION` adds the development suffix to DMG filenames without putting it in the numeric bundle version. Local builds default to build number `1`:
+The installer reads `VERSION`. CI sets `NOTES_BUILD_NUMBER` to `run.attempt` for `CFBundleVersion`. `CFBundleShortVersionString` stays numeric. `NOTES_RELEASE_VERSION` adds the development suffix to the disk image filename. Local builds default to build number `1`.
 
 ```sh
-zsh scripts/build-dmg.sh              # both architectures
-zsh scripts/build-dmg.sh arm64        # Apple silicon only
+zsh scripts/build-dmg.sh
 ```
 
-The DMGs contain a portable app with an Applications shortcut, without an embedded demo-workspace path. Installed apps create their workspace in Application Support. No updater is included: install a newer DMG to upgrade. Developer ID signing and Apple notarization require separate Apple credentials and are not configured by this workflow.
+The disk image contains the app and an Applications shortcut. The build script installs dmgbuild in a private Python virtual environment under `.build/`. Palladium stores notebooks and settings in Application Support. To upgrade, quit Palladium and drag the newer app to Applications. Developer ID signing and Apple notarization require separate Apple credentials.
 
 ## Workspace and editing
 

@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 public struct NotebookProfile: Codable, Equatable, Sendable {
     public var purpose = ""
@@ -122,7 +121,7 @@ public final class NotebookProjectStore {
         try recover()
     }
     private func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: workspace.storageRoot.appendingPathComponent(name).path) }
-    public static func digest(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
+    public static func digest(_ text: String) -> String { LectureCore.digest(Data(text.utf8)) }
     private func statePath(_ id: String) -> String { "projects/" + Self.digest(id) + "/state.json" }
     public func loadState(_ notebook: Notebook) throws -> NotebookProjectState {
         let path = statePath(notebook.id)
@@ -162,21 +161,28 @@ public final class NotebookProjectStore {
     }
 
     public func owner(of path: String) -> Notebook? {
-        notebooks.filter { $0.rootPrefix.isEmpty || path.hasPrefix($0.rootPrefix + "/") }
+        notebooks.lazy.filter { $0.rootPrefix.isEmpty || path.hasPrefix($0.rootPrefix + "/") }
             .max { $0.rootPrefix.count < $1.rootPrefix.count }
     }
     public func validate(_ path: String, notebookID: String) throws {
         _ = try workspace.noteURL(path)
-        guard owner(of: path)?.id == notebookID, owner(of: path)?.archivedAt == nil else { throw MediaError.invalid("El archivo no pertenece a este cuaderno: \(path)") }
+        guard let notebook = owner(of: path), notebook.id == notebookID, notebook.archivedAt == nil else { throw MediaError.invalid("El archivo no pertenece a este cuaderno: \(path)") }
     }
     public func texts(_ notebookID: String) throws -> [String: String] {
+        let paths = try workspace.editableNames().filter { owner(of: $0)?.id == notebookID }
+        return try texts(at: paths)
+    }
+    private func texts(at paths: [String]) throws -> [String: String] {
         var result: [String: String] = [:]
-        for path in try workspace.editableNames() where owner(of: path)?.id == notebookID { result[path] = try workspace.readNote(path) }
+        result.reserveCapacity(paths.count)
+        for path in paths { result[path] = try workspace.readNote(path) }
         return result
     }
     private func blob(_ text: String) throws -> String {
-        let hash = Self.digest(text), path = "projects/blobs/" + Self.digest(text) + ".txt"
-        if !exists(path) { try workspace.writeStorage(path, data: Data(text.utf8)) }
+        let data = Data(text.utf8)
+        let hash = LectureCore.digest(data)
+        let path = "projects/blobs/" + hash + ".txt"
+        if !exists(path) { try workspace.writeStorage(path, data: data) }
         return hash
     }
     public func content(_ hash: String) throws -> String {
@@ -189,7 +195,23 @@ public final class NotebookProjectStore {
     private func persistIndex() throws { try workspace.writeStorage(index, data: JSONEncoder().encode(checkpoints)) }
     public func timeline(_ id: String) -> [NotebookCheckpoint] { checkpoints.filter { $0.notebookID == id } }
     @discardableResult public func capture(_ id: String, summary: String, invalidatesProposals: Bool = false) throws -> NotebookCheckpoint {
-        let files = try manifest(texts(id)), previous = timeline(id).last
+        let files = try manifest(texts(id))
+        return try capture(id, summary: summary, files: files, previous: checkpoints.last { $0.notebookID == id }, invalidatesProposals: invalidatesProposals)
+    }
+
+    public func captureAll(summary: String) throws {
+        guard !notebooks.isEmpty else { return }
+        var pathsByNotebook: [String: [String]] = [:]
+        for path in try workspace.editableNames() {
+            if let id = owner(of: path)?.id { pathsByNotebook[id, default: []].append(path) }
+        }
+        for notebook in notebooks {
+            let files = try manifest(texts(at: pathsByNotebook[notebook.id] ?? []))
+            _ = try capture(notebook.id, summary: summary, files: files, previous: checkpoints.last { $0.notebookID == notebook.id })
+        }
+    }
+
+    private func capture(_ id: String, summary: String, files: [String: String], previous: NotebookCheckpoint?, invalidatesProposals: Bool = false) throws -> NotebookCheckpoint {
         if let previous, previous.files == files { return previous }
         let changed = Set(files.keys).union(previous?.files.keys.map { $0 } ?? []).filter { files[$0] != previous?.files[$0] }.sorted()
         let checkpoint = NotebookCheckpoint(notebookID: id, summary: summary, files: files, changedFiles: changed, invalidatesProposals: invalidatesProposals)
@@ -214,10 +236,12 @@ public final class NotebookProjectStore {
             guard before[change.path] == change.before else { throw ReplayError.conflict }
             if change.before == nil, FileManager.default.fileExists(atPath: try workspace.noteURL(change.path).path) { throw ReplayError.conflict }
         }
-        _ = try capture(id, summary: timeline(id).isEmpty ? "Inicio" : "Cambios anteriores")
-        var after = before
-        for change in changes { after[change.path] = change.after }
-        let checkpoint = NotebookCheckpoint(notebookID: id, summary: summary, files: try manifest(after), changedFiles: changes.map(\.path).sorted(), invalidatesProposals: invalidatesProposals)
+        let previous = checkpoints.last { $0.notebookID == id }
+        let beforeFiles = try manifest(before)
+        _ = try capture(id, summary: previous == nil ? "Inicio" : "Cambios anteriores", files: beforeFiles, previous: previous)
+        var afterFiles = beforeFiles
+        for change in changes { afterFiles[change.path] = try change.after.map(blob) }
+        let checkpoint = NotebookCheckpoint(notebookID: id, summary: summary, files: afterFiles, changedFiles: changes.map(\.path).sorted(), invalidatesProposals: invalidatesProposals)
         let transaction = NotebookTransaction(checkpoint: checkpoint, changes: changes)
         try workspace.writeStorage(journal, data: JSONEncoder().encode(transaction))
         applying = true

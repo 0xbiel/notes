@@ -82,17 +82,17 @@ public struct NotebookTextRequest: Codable, Sendable {
         notebookInstructions = NotebookCustomization.files(in: texts, notebook: notebook)
         documents = notebookInstructions
         let query = messages.last(where: { $0.role == "user" })?.text.lowercased() ?? ""
-        let words = Set(query.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).filter { $0.count > 2 }.map(String.init))
-        let ranked = texts.keys.sorted { a, b in
-            func score(_ key: String) -> Int {
-                if key == currentDocument { return Int.max }
-                if let index = recentlyEditedDocuments.firstIndex(of: key) { return Int.max - index - 1 }
-                let text = (key + " " + (texts[key] ?? "")).lowercased()
-                return words.reduce(0) { $0 + (text.contains($1) ? 1 : 0) }
+        let terms = NotebookQueryTerms(query)
+        let ranked = texts.map { entry -> (path: String, score: Int) in
+            if entry.key == currentDocument { return (entry.key, Int.max) }
+            if let index = recentlyEditedDocuments.firstIndex(of: entry.key) {
+                return (entry.key, Int.max - index - 1)
             }
-            return score(a) == score(b) ? a < b : score(a) > score(b)
+            return (entry.key, terms.score((entry.key + " " + entry.value).lowercased()))
+        }.sorted { left, right in
+            left.score == right.score ? left.path < right.path : left.score > right.score
         }
-        for key in ranked.prefix(4) {
+        for (key, _) in ranked.prefix(4) {
             if (documents.values.reduce(0) { $0 + $1.count }) + (texts[key]?.count ?? 0) <= 64_000 { documents[key] = texts[key] }
         }
     }
@@ -113,6 +113,53 @@ public struct NotebookTextRequest: Codable, Sendable {
         return NotebookAssistantProtocol.instructions(language: language) + "\n" + NotebookAssistantProtocol.outputInstructions + "\n" + NotebookAssistantProtocol.webInstructions(enabled: webEnabled, native: nativeWebSearch) + (language == "en" ? "\nRequest JSON:\n" : "\nJSON de la petición:\n") + String(decoding: data, as: UTF8.self)
     }
 }
+
+private struct NotebookQueryTerms {
+    private struct Node {
+        var children: [Character: Int] = [:]
+        var isTerm = false
+    }
+
+    private var nodes = [Node()]
+    private var count = 0
+
+    init(_ query: String) {
+        let words = Set(query.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).filter { $0.count > 2 })
+        count = words.count
+        for word in words {
+            var node = 0
+            for character in word {
+                if let next = nodes[node].children[character] {
+                    node = next
+                } else {
+                    let next = nodes.count
+                    nodes[node].children[character] = next
+                    nodes.append(Node())
+                    node = next
+                }
+            }
+            nodes[node].isTerm = true
+        }
+    }
+
+    func score(_ text: String) -> Int {
+        guard count > 0 else { return 0 }
+        // Keep substring matching, including overlapping terms and Unicode character equivalence.
+        var matched = Set<Int>()
+        for start in text.indices {
+            guard var node = nodes[0].children[text[start]] else { continue }
+            var cursor = text.index(after: start)
+            while true {
+                if nodes[node].isTerm, matched.insert(node).inserted, matched.count == count { return count }
+                guard cursor < text.endIndex, let next = nodes[node].children[text[cursor]] else { break }
+                node = next
+                text.formIndex(after: &cursor)
+            }
+        }
+        return matched.count
+    }
+}
+
 public enum NotebookAssistantProtocol {
     public static let outputInstructions = """
     Task execution: complete ALL parts of the user's request in this run. If asked to summarize topics 1, 2 and 3, read all three and produce all three summaries without asking the user to prompt you again. You can work in batches: after saving a batch, list the remaining work in pendingTasks and Palladium will call you again automatically with the saved results. pendingTasks=[] means the entire request is complete or genuinely blocked. Do not claim completion without checking every requested part. Never stop simply because one file is finished or because the request is large. Do not invent source content; retrieve missing sources. For a long reply-only task, put each completed portion in reply and list remaining portions in pendingTasks. Prior app receipts identify completed work; do not redo it.

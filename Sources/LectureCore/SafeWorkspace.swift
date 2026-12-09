@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public final class SafeWorkspace {
@@ -26,14 +27,14 @@ public final class SafeWorkspace {
     }
 
     private func rejectLinks(_ path: URL) throws {
-        var current = URL(fileURLWithPath: "/", isDirectory: true)
+        var current = ""
         // /tmp and /var are system symlinks on macOS: they are resolved before
         // being used as test roots. App/workspace components themselves cannot be links.
         for component in path.pathComponents.dropFirst() {
-            current.appendPathComponent(component)
-            if let attributes = try? fm.attributesOfItem(atPath: current.path),
-               attributes[.type] as? FileAttributeType == .typeSymbolicLink {
-                throw ReplayError.unsafePath(current.path)
+            current += "/" + component
+            var entry = stat()
+            if lstat(current, &entry) == 0, entry.st_mode & S_IFMT == S_IFLNK {
+                throw ReplayError.unsafePath(current)
             }
         }
     }
@@ -49,9 +50,9 @@ public final class SafeWorkspace {
               !inside(resolved, originalRoot), resolved != originalRoot else {
             throw ReplayError.unsafePath(path.path)
         }
-        if let attributes = try? fm.attributesOfItem(atPath: lexical.path) {
-            guard attributes[.type] as? FileAttributeType == .typeRegular,
-                  ((attributes[.referenceCount] as? NSNumber)?.intValue ?? 1) == 1 else {
+        var entry = stat()
+        if lstat(lexical.path, &entry) == 0 {
+            guard entry.st_mode & S_IFMT == S_IFREG, entry.st_nlink == 1 else {
                 throw ReplayError.unsafePath(path.path)
             }
         }
@@ -80,17 +81,47 @@ public final class SafeWorkspace {
     }
 
     public func fileNames() throws -> [String] {
+        try listLibrary(includeNotesAndFolders: false).files
+    }
+
+    public func libraryContents() throws -> (notes: [String], files: [String], folders: [String]) {
+        try listLibrary(includeNotesAndFolders: true)
+    }
+
+    private func listLibrary(includeNotesAndFolders: Bool) throws -> (notes: [String], files: [String], folders: [String]) {
         try rejectLinks(courseRoot)
-        guard let iterator = fm.enumerator(at: courseRoot, includingPropertiesForKeys: [.isDirectoryKey]) else { return [] }
-        var names: [String] = []
+        let keys: Set<URLResourceKey> = includeNotesAndFolders ? [.isDirectoryKey, .isHiddenKey] : [.isDirectoryKey]
+        guard let iterator = fm.enumerator(at: courseRoot, includingPropertiesForKeys: Array(keys)) else { return ([], [], []) }
+        let prefixLength = courseRoot.path.count + 1
+        var notes: [String] = [], files: [String] = [], folders: [String] = []
+        var hiddenFolderLevel: Int?
         for case let url as URL in iterator {
             if url.lastPathComponent.hasPrefix("."), url.lastPathComponent != ".palladium-images" { iterator.skipDescendants(); continue }
-            try rejectLinks(url)
-            if try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true { continue }
-            let name = String(url.path.dropFirst(courseRoot.path.count + 1))
-            _ = try fileURL(name); names.append(name)
+            let values = try url.resourceValues(forKeys: keys)
+            let isDirectory = values.isDirectory == true
+            let name = String(url.path.dropFirst(prefixLength))
+
+            // Finder-hidden files remain in the library inventory. Notes and
+            // folders follow the visibility of their closest hidden ancestor.
+            if let level = hiddenFolderLevel, iterator.level <= level { hiddenFolderLevel = nil }
+            if isDirectory, values.isHidden == true, hiddenFolderLevel == nil { hiddenFolderLevel = iterator.level }
+            let visible = includeNotesAndFolders && hiddenFolderLevel == nil && values.isHidden != true
+            let isNote = visible && url.pathExtension == "md"
+            if isNote {
+                _ = try noteURL(name)
+                notes.append(name)
+            } else if !isDirectory {
+                _ = try fileURL(name)
+            } else {
+                try rejectLinks(url)
+            }
+            if isDirectory {
+                if visible { folders.append(name) }
+            } else {
+                files.append(name)
+            }
         }
-        return names.sorted()
+        return (notes.sorted(), files.sorted(), folders.sorted())
     }
 
     public func readFile(_ filename: String) throws -> Data { try Data(contentsOf: fileURL(filename)) }
@@ -145,8 +176,9 @@ public final class SafeWorkspace {
 
     /// Everything the assistant and checkpoints may rewrite.
     public func editableNames() throws -> [String] {
-        let sources = try fileNames().filter { ($0.hasSuffix(".tex") || NotebookCustomUI.isCustomUI($0)) && $0.components(separatedBy: "/").allSatisfy { !$0.hasPrefix(".") } }
-        return try (noteNames() + sources).sorted()
+        let contents = try libraryContents()
+        let sources = contents.files.filter { ($0.hasSuffix(".tex") || NotebookCustomUI.isCustomUI($0)) && $0.components(separatedBy: "/").allSatisfy { !$0.hasPrefix(".") } }
+        return (contents.notes + sources).sorted()
     }
 
     public func createFolder(_ relative: String) throws {

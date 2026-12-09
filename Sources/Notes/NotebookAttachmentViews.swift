@@ -8,6 +8,26 @@ struct NotebookAttachmentStrip: View {
     var remove: ((String) -> Void)? = nil
     @State private var preview: NotebookAttachment?
     @AppStorage("notes.language") private var language = "es"
+    private static let thumbnails: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 64
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    private func thumbnail(for attachment: NotebookAttachment) -> NSImage? {
+        guard attachment.imageCount > 0 else { return nil }
+        let path = attachment.storagePrefix + "/0.png"
+        let key = workspace.storageRoot.appendingPathComponent(path).path as NSString
+        if let image = Self.thumbnails.object(forKey: key) { return image }
+        guard let data = try? workspace.readStorage(path), let image = NSImage(data: data) else { return nil }
+        let cost = image.representations.reduce(data.count) { bytes, representation in
+            bytes + max(0, representation.pixelsWide) * max(0, representation.pixelsHigh) * 4
+        }
+        Self.thumbnails.setObject(image, forKey: key, cost: cost)
+        return image
+    }
+
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
@@ -15,8 +35,7 @@ struct NotebookAttachmentStrip: View {
                     HStack(spacing: 8) {
                         Button { preview = attachment } label: {
                             HStack(spacing: 8) {
-                                if attachment.imageCount > 0,
-                                   let data = try? workspace.readStorage(attachment.storagePrefix + "/0.png"), let image = NSImage(data: data) {
+                                if let image = thumbnail(for: attachment) {
                                     Image(nsImage: image).resizable().scaledToFill().frame(width: 38, height: 38).clipped().clipShape(RoundedRectangle(cornerRadius: 5))
                                 } else { Image(systemName: "doc.text").frame(width: 30) }
                                 VStack(alignment: .leading, spacing: 3) {
