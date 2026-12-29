@@ -77,7 +77,9 @@ public enum CLIProxyModelCatalog {
         for row in rows {
             guard let id = row["id"] as? String, !id.isEmpty else { continue }
             let owner = (row["owned_by"] as? String)?.lowercased()
-            guard owner == "anthropic" || id.hasPrefix("claude-") else { continue }
+            // CLIProxy cloaks OpenAI models under claude-fable-5-dd-* IDs while
+            // reporting owned_by "openai"; only Anthropic's own models belong here.
+            guard owner == "anthropic" || (owner == nil && id.hasPrefix("claude-")) else { continue }
             guard seen.insert(id).inserted else { continue }
             result.append(.init(id: id, displayName: row["display_name"] as? String))
         }

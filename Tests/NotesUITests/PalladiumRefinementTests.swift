@@ -190,7 +190,7 @@ final class PalladiumRefinementTests: XCTestCase {
     @MainActor func testCLIProxyClaudeCatalogUsesShorterRefreshWindow() {
         let proxy = ProviderCatalogKey(AIProviderConfiguration(provider: .claudeCode, executablePath: "/Users/example/Library/Application Support/CLIProxyAPI/claude-proxy"))
         XCTAssertEqual(ProviderCatalogStore.interval(for: proxy), ProviderCatalogStore.proxyRefreshInterval)
-        XCTAssertEqual(ProviderCatalogStore.currentVersionForTesting, 4)
+        XCTAssertEqual(ProviderCatalogStore.currentVersionForTesting, 5)
         let direct = ProviderCatalogKey(AIProviderConfiguration(provider: .claudeCode, executablePath: "/usr/local/bin/claude"))
         XCTAssertEqual(ProviderCatalogStore.interval(for: direct), ProviderCatalogStore.refreshInterval)
         let codexProxy = ProviderCatalogKey(AIProviderConfiguration(provider: .codexCLI, executablePath: "/Users/example/Library/Application Support/CLIProxyAPI/codex-proxy"))

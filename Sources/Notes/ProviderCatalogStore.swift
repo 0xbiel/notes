@@ -26,8 +26,9 @@ struct ProviderCatalogKey: Codable, Hashable {
         /// at once. Version 2: Antigravity lists its Claude and GPT models.
         /// Version 3: each Antigravity model appears once, with its thinking levels.
         /// Version 4: Claude catalogs can come from CLIProxyAPI's live model list.
+        /// Version 5: exclude CLIProxy's cloaked OpenAI aliases from Claude catalogs.
         var version: Int? = nil
-        static let current = 4
+        static let current = 5
     }
     static let refreshInterval: TimeInterval = 60 * 60
     static let proxyRefreshInterval: TimeInterval = 5 * 60

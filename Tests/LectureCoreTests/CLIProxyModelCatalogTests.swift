@@ -13,6 +13,7 @@ final class CLIProxyModelCatalogTests: XCTestCase {
         let payload: [String: Any] = ["data": [
             ["id": "claude-opus-5-6", "display_name": "Claude Opus 5.6", "owned_by": "anthropic"],
             ["id": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "owned_by": "openai"],
+            ["id": "claude-fable-5-dd-los-3.6-tpg", "display_name": "GPT-6.3-Astra", "owned_by": "openai"],
             ["id": "claude-fable-5-2", "display_name": "Claude Fable 5.2"],
             ["id": "claude-opus-5-6", "display_name": "Duplicate"]
         ]]
@@ -100,6 +101,7 @@ final class CLIProxyModelCatalogTests: XCTestCase {
         XCTAssertTrue(catalog.contains { $0.id == "claude-opus-5-6" })
         XCTAssertTrue(catalog.contains { $0.id == "claude-fable-5-2" })
         XCTAssertFalse(catalog.contains { $0.id.contains("2024") || $0.id.contains("2025") })
+        XCTAssertFalse(catalog.contains { $0.id.hasPrefix("claude-fable-5-dd-") })
     }
 
     func testLiveClaudeTransportModelsThroughProxyWhenEnabled() async throws {
