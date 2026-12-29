@@ -16,6 +16,7 @@ final class ProviderPreferencesModel: ObservableObject {
     var readSecret: (NotesAIProvider, String) throws -> String? = { try ProviderSecrets.read($0, $1) }
     var writeSecret: (String, NotesAIProvider, String) throws -> Void = { try ProviderSecrets.save($0, provider: $1, name: $2) }
     @Published private(set) var catalogs: [NotesAIProvider: [AIProviderModel]] = [:]
+    @Published private(set) var usageRates: [String: ProviderModelRate] = ProviderUsagePricing.builtIn
     @Published private(set) var testingConnection = false
     @Published private(set) var connectionResult: ProviderConnectionTestResult?
     @Published private(set) var connectionError: String?
@@ -25,6 +26,7 @@ final class ProviderPreferencesModel: ObservableObject {
 
     init(ai: AIController) {
         self.ai = ai; draft = ai.providerSettings
+        usageRates = ProviderUsagePricing.rates(ai.outbox.workspace)
         synchronizeCatalogs()
         catalogSubscription = ai.modelCatalogs.$entries.sink { [weak self] entries in
             self?.synchronizeCatalogs(entries)
@@ -155,7 +157,17 @@ final class ProviderPreferencesModel: ObservableObject {
         return model
     }
     var reasoningSelection: Binding<String> {
-        Binding(get: { self.draft.selected.reasoningEffort ?? "auto" }, set: { self.draft.selected.reasoningEffort = $0 == "auto" ? nil : $0 })
+        Binding(
+            get: {
+                let levels = self.reasoningModel?.reasoning ?? []
+                if let effort = self.draft.selected.reasoningEffort, ReasoningLevelText.stops(levels).contains(effort) { return effort }
+                return ReasoningLevelText.defaultLevel(levels: levels, preferred: self.selectedModel?.defaultReasoningEffort) ?? ""
+            },
+            set: { value in
+                let levels = self.reasoningModel?.reasoning ?? []
+                let fallback = ReasoningLevelText.defaultLevel(levels: levels, preferred: self.selectedModel?.defaultReasoningEffort)
+                self.draft.selected.reasoningEffort = (value.isEmpty || value == "auto" || value == fallback) ? nil : value
+            })
     }
     var fastModeSelection: Binding<Bool>? {
         supportsFastMode ? Binding(get: { self.draft.selected.fastMode == true }, set: { self.draft.selected.fastMode = $0 }) : nil
@@ -228,6 +240,7 @@ final class ProviderPreferencesModel: ObservableObject {
     }
 
     func loadCatalogs() async {
+        usageRates = ProviderUsagePricing.rates(ai.outbox.workspace)
         for provider in NotesAIProvider.allCases where draft.configuration(for: provider).accountSendingAllowed {
             guard !Task.isCancelled else { return }
             let configuration = draft.configuration(for: provider)

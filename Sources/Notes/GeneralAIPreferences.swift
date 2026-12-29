@@ -28,7 +28,6 @@ struct GeneralAIPreferences: View {
             }
             HStack(spacing: 8) {
                 modelControl.layoutPriority(1)
-                thinkingControl.fixedSize()
                 Spacer(minLength: 0)
                 permissionsControl.fixedSize()
             }
@@ -83,12 +82,6 @@ struct GeneralAIPreferences: View {
         .onDisappear { connectionTask?.cancel() }
     }
     private var modelControl: some View { AIModelSelector(preferences: preferences, manageProviders: manageProviders) }
-    @ViewBuilder private var thinkingControl: some View {
-        if let selected = preferences.reasoningModel {
-            AIReasoningSelector(levels: selected.reasoning, modelName: selected.name, fastMode: preferences.fastModeSelection, selection: preferences.reasoningSelection)
-                .accessibilityIdentifier("general.ai.thinking")
-        }
-    }
     private var permissionsControl: some View {
         AIPermissionsSelector(selection: Binding(
             get: { preferences.draft.editAutonomy ?? .review },

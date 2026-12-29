@@ -662,20 +662,12 @@ struct NotebookModelControls: View {
         _preferences = StateObject(wrappedValue: ProviderPreferencesModel(ai: ai))
     }
     var body: some View {
-        HStack(spacing: 4) {
-            selector
-            reasoning.fixedSize()
-        }.controlSize(.small).disabled(disabled || ai.running)
+        selector.controlSize(.small).disabled(disabled || ai.running)
             .onChange(of: preferences.draft) { _, _ in if preferences.hasChanges { preferences.save() } }
             .onChange(of: ai.providerSettings) { old, new in if preferences.draft == old { preferences.draft = new } }
             .task(id: preferences.catalogIdentity) { await preferences.refreshCatalogPeriodically() }
     }
     private var selector: some View { AIModelSelector(preferences: preferences, manageProviders: manage) }
-    @ViewBuilder private var reasoning: some View {
-        if let selected = preferences.reasoningModel {
-            AIReasoningSelector(levels: selected.reasoning, modelName: selected.name, fastMode: preferences.fastModeSelection, selection: preferences.reasoningSelection)
-        }
-    }
 }
 
 struct NotebookManagement: View {
