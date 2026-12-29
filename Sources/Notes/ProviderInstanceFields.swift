@@ -120,7 +120,7 @@ struct ProviderRuntimeFields: View {
         VStack(alignment: .leading, spacing: 14) {
             if provider == .antigravity { antigravityAccount }
             ProviderTextField(title: text("Ruta del ejecutable", "Binary path"), detail: binaryDetail, value: path(\.executablePath), identifier: "provider.executable", monospaced: true)
-            if provider != .openCode {
+            if provider != .openCode && provider != .pi {
                 ProviderTextField(title: text("Panel de CLIProxyAPI (opcional)", "CLIProxyAPI dashboard (optional)"), detail: text("Para consultar los límites de las cuentas del proxy. Déjalo vacío para detectar el panel local predeterminado.", "Reads the proxy's account limits. Leave empty to detect the default local dashboard."), placeholder: "http://127.0.0.1:8318", value: preferences.option(\.proxyUsageURL), identifier: "provider.proxy-usage-url", monospaced: true)
             }
             switch provider {
@@ -135,6 +135,9 @@ struct ProviderRuntimeFields: View {
             case .antigravity:
                 ProviderTextField(title: text("Carpeta del perfil", "Profile folder"), detail: text("GEMINI_HOME del agente; contiene el inicio de sesión.", "The agent's GEMINI_HOME; holds the sign-in."), value: path(\.homePath), identifier: "provider.profile", monospaced: true)
                 ProviderTextField(title: "localharness_external", value: path(\.harnessPath), identifier: "provider.harness", monospaced: true)
+            case .pi:
+                ProviderTextField(title: text("Ruta de PI_CODING_AGENT_DIR", "PI_CODING_AGENT_DIR path"), detail: text("Carpeta de configuración e inicio de sesión de otra cuenta de Pi. Déjala vacía para usar ~/.pi/agent.", "Custom Pi config directory for another account. Leave empty to use ~/.pi/agent."), placeholder: "~/.pi/agent", value: path(\.homePath), identifier: "provider.profile", monospaced: true)
+                launchArguments(placeholder: "--no-extensions --offline", detail: text("Opta por --no-extensions, --no-themes, --offline o --verbose. Palladium gestiona el modelo, el razonamiento, las herramientas, las sesiones y el formato RPC.", "Optional flags are --no-extensions, --no-themes, --offline or --verbose. Palladium manages the model, reasoning, tools, sessions and RPC format."))
             case .openCode: EmptyView()
             }
             Button { preferences.detectInstallation() } label: {
@@ -164,6 +167,7 @@ struct ProviderRuntimeFields: View {
         case .claudeCode: text("Binario de Claude que usa este proveedor.", "Path to the Claude binary used by this provider.")
         case .antigravity: text("Ejecutable ACP de Antigravity.", "The Antigravity ACP executable.")
         case .openCode: text("Binario de OpenCode.", "Path to the OpenCode binary.")
+        case .pi: text("Binario de Pi que usa este proveedor.", "Path to the Pi binary used by this provider.")
         }
     }
 

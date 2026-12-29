@@ -34,13 +34,14 @@ enum UsageFormat {
 /// The colors T3 Code gives each provider, so a series keeps its hue
 /// whichever others are present; the provider list names every series.
 enum UsageSeries {
-    static let order = ["codexCLI", "claudeCode", "antigravity", "openCode", "unknown"]
+    static let order = ["codexCLI", "claudeCode", "antigravity", "openCode", "pi", "unknown"]
     static func color(_ id: String) -> Color {
         switch id {
         case "codexCLI": .primary
         case "claudeCode": ProviderAccent.color("#D97757") ?? .orange
         case "antigravity": ProviderAccent.color("#8B7BE0") ?? .purple
         case "openCode": ProviderAccent.color("#5B9BD5") ?? .blue
+        case "pi": ProviderAccent.color("#2A9D8F") ?? .teal
         default: .secondary.opacity(0.6)
         }
     }

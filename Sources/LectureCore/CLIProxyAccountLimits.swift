@@ -78,7 +78,7 @@ public enum CLIProxyAccountLimits {
         case .codexCLI: provider = "codex"
         case .claudeCode: provider = "claude"
         case .antigravity: provider = "antigravity"
-        case .openCode: return result
+        case .openCode, .pi: return result
         }
         var seen = Set<String>()
         for account in payload["accounts"] as? [[String: Any]] ?? [] {

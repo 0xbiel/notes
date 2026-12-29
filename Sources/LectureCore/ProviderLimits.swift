@@ -156,7 +156,7 @@ public enum ProviderLimitsProbe {
                 let transport = CodexNotebookStreamingTransport(store: store, configuration: configuration)
                 (limits.plan, limits.windows) = try await Task.detached { codex(try transport.rateLimits()) }.value
             case .antigravity: limits.windows = try await antigravityWindows(configuration)
-            case .openCode: break
+            case .openCode, .pi: break
             }
             if limits.windows.isEmpty { limits.message = "Este proveedor no publica límites para esta cuenta." }
         } catch { limits.message = error.localizedDescription }

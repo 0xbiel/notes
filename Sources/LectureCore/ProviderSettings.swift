@@ -1,7 +1,7 @@
 import Foundation
 
 public enum NotesAIProvider: String, Codable, CaseIterable, Sendable, Identifiable {
-    case openCode, codexCLI, claudeCode, antigravity
+    case openCode, codexCLI, claudeCode, antigravity, pi
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -9,6 +9,7 @@ public enum NotesAIProvider: String, Codable, CaseIterable, Sendable, Identifiab
         case .codexCLI: "Codex CLI"
         case .claudeCode: "Claude Code"
         case .antigravity: "Antigravity · ACP"
+        case .pi: "Pi · Agente de código"
         }
     }
     public var shortName: String {
@@ -17,6 +18,7 @@ public enum NotesAIProvider: String, Codable, CaseIterable, Sendable, Identifiab
         case .codexCLI: "Codex"
         case .claudeCode: "Claude"
         case .antigravity: "Antigravity"
+        case .pi: "Pi"
         }
     }
     /// Providers whose catalogs publish reasoning levels and speed tiers.
@@ -94,6 +96,12 @@ public struct AIProviderConfiguration: Codable, Equatable, Sendable {
         }
         if provider == .openCode, model != OpenRouterHarness.model { throw MediaError.invalid("OpenCode conserva el router gratuito y su política de privacidad/precio.") }
         if provider == .antigravity, homePath.isEmpty || harnessPath.isEmpty { throw MediaError.invalid("Selecciona el perfil autenticado y localharness_external de Antigravity ACP.") }
+        if provider == .pi, model != "default" {
+            let parts = model.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else {
+                throw MediaError.invalid("El modelo de Pi debe usar el formato proveedor/modelo.")
+            }
+        }
         if let displayName, displayName.count > 60 || displayName.contains("\n") { throw MediaError.invalid("El nombre del proveedor es demasiado largo.") }
         if let accentColor, accentColor.range(of: "^#[0-9a-fA-F]{6}$", options: .regularExpression) == nil { throw MediaError.invalid("Color de proveedor inválido.") }
         if let window = autoCompactWindow, !window.isEmpty {
@@ -145,6 +153,7 @@ public struct AIProviderSettings: Codable, Equatable, Sendable {
     public var codexCLI: AIProviderConfiguration
     public var claudeCode: AIProviderConfiguration
     public var antigravity: AIProviderConfiguration
+    public var pi: AIProviderConfiguration
     public var modelPreferences: [String: AIProviderModelPreferences]? = nil
 
     public init(home: URL = FileManager.default.homeDirectoryForCurrentUser) {
@@ -156,6 +165,7 @@ public struct AIProviderSettings: Codable, Equatable, Sendable {
         // An empty config directory keeps Claude Code's own default and login.
         claudeCode = .init(provider: .claudeCode, executablePath: claude)
         antigravity = .init(provider: .antigravity, executablePath: gravity, homePath: profile, harnessPath: URL(fileURLWithPath: gravity).deletingLastPathComponent().appendingPathComponent("localharness_external").path)
+        pi = .init(provider: .pi, executablePath: ProviderRuntime.executable(.pi, home: home))
     }
 
     /// Settings saved before a provider existed keep loading with its defaults.
@@ -168,6 +178,7 @@ public struct AIProviderSettings: Codable, Equatable, Sendable {
         codexCLI = try values.decode(AIProviderConfiguration.self, forKey: .codexCLI)
         claudeCode = try values.decodeIfPresent(AIProviderConfiguration.self, forKey: .claudeCode) ?? defaults.claudeCode
         antigravity = try values.decode(AIProviderConfiguration.self, forKey: .antigravity)
+        pi = try values.decodeIfPresent(AIProviderConfiguration.self, forKey: .pi) ?? defaults.pi
         // Older detection assigned a managed path even though ACP installation
         // is manual. Repair only that generated path using the chosen harness.
         if ProviderRuntime.isManaged(antigravity), !ProviderRuntime.isInstalled(antigravity),
@@ -205,6 +216,7 @@ public struct AIProviderSettings: Codable, Equatable, Sendable {
             case .codexCLI: codexCLI = newValue
             case .claudeCode: claudeCode = newValue
             case .antigravity: antigravity = newValue
+            case .pi: pi = newValue
             }
         }
     }
@@ -215,6 +227,7 @@ public struct AIProviderSettings: Codable, Equatable, Sendable {
         case .codexCLI: codexCLI
         case .claudeCode: claudeCode
         case .antigravity: antigravity
+        case .pi: pi
         }
     }
 

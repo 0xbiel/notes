@@ -38,7 +38,7 @@ final class ModelSelectorTests: XCTestCase {
             case .claudeCode: return claude
             case .codexCLI: return codex
             case .openCode: return openCode
-            case .antigravity: return []
+            case .antigravity, .pi: return []
             }
         })
         let preferences = ProviderPreferencesModel(ai: ai)

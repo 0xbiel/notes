@@ -66,6 +66,9 @@ enum ModelPricingInfo {
     static func rate(for modelID: String, rates: [String: ProviderModelRate]) -> ProviderModelRate? {
         ProviderUsagePricing.rate(for: modelID, rates: rates)
     }
+    static func rate(for model: AIProviderModel, rates: [String: ProviderModelRate]) -> ProviderModelRate? {
+        model.usageRate ?? rate(for: model.id, rates: rates)
+    }
 
     /// The OpenCode provider routes only through OpenRouter's zero-price router;
     /// any model priced at zero in the rate table is free as well.

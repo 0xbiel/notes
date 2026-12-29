@@ -67,7 +67,7 @@ struct AIModelSelectorPopover: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Picker order; every provider added to the app appears here.
-    private static let providers: [NotesAIProvider] = [.codexCLI, .claudeCode, .openCode, .antigravity]
+    private static let providers: [NotesAIProvider] = [.codexCLI, .claudeCode, .openCode, .antigravity, .pi]
 
     private var palette: ModelSelectorPalette { .init(colorScheme, accent: accent) }
     private func text(_ es: String, _ en: String) -> String { language == "en" ? en : es }
@@ -86,7 +86,7 @@ struct AIModelSelectorPopover: View {
         let available = allowedProviders.flatMap { provider -> [SelectorEntry] in
             let options = preferences.draft.modelPreferences?[provider.rawValue] ?? .init()
             return preferences.models(for: provider).filter { !options.hidden.contains($0.id) }.map { model in
-                let rate = ModelPricingInfo.rate(for: model.id, rates: rates)
+                let rate = ModelPricingInfo.rate(for: model, rates: rates)
                 return SelectorEntry(
                     provider: provider,
                     model: model,

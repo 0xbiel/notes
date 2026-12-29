@@ -536,7 +536,7 @@ final class NotebookAssistantController: ObservableObject {
             let allAttachments = value.chats[i].messages.flatMap { $0.attachments ?? [] } + (chat.attachments ?? [])
             let unsentAttachments = try transport.notebookUnsentAttachments(messages: value.chats[i].messages, notebookID: notebook.id, chatID: chat.id, configuration: configuration, webEnabled: queuedInput?.webEnabled ?? webEnabled, language: contextLanguage) + (chat.attachments ?? [])
             var images = try NotebookAttachmentImport.images(unsentAttachments, notebookID: notebook.id, workspace: store.workspace)
-            if configuration.provider == .openCode && !images.isEmpty { throw MediaError.invalid("This provider does not support image/PDF attachments. Select Codex, Claude or Antigravity.") }
+            if configuration.provider == .openCode && !images.isEmpty { throw MediaError.invalid("This provider does not support image/PDF attachments. Select Codex, Claude, Antigravity or Pi.") }
             var message = NotebookMessage(role: "user", text: prompt.isEmpty ? (UserDefaults.standard.string(forKey: "notes.language") == "en" ? "Review the attached files." : "Revisa los archivos adjuntos.") : prompt)
             message.attachments = chat.attachments
             message.usageTracked = true

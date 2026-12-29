@@ -6,6 +6,7 @@ struct AIReasoningSelector: View {
     let levels: [String]
     var modelName: String? = nil
     var modelID: String? = nil
+    var modelRate: ProviderModelRate? = nil
     var provider: NotesAIProvider? = nil
     var providerAccent: String? = nil
     var rates: [String: ProviderModelRate] = ProviderUsagePricing.builtIn
@@ -23,6 +24,7 @@ struct AIReasoningSelector: View {
     private var title: String { language == "en" ? "Reasoning" : "Razonamiento" }
     private var palette: ModelSelectorPalette { .init(colorScheme, accent: accent) }
     private var rate: ProviderModelRate? {
+        if let modelRate { return modelRate }
         guard let modelID else { return nil }
         return ModelPricingInfo.rate(for: modelID, rates: rates)
     }
