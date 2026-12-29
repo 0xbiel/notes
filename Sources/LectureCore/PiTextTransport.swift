@@ -477,8 +477,14 @@ public struct PiTextTransport: Sendable {
             try await Task.detached {
                 defer { connection.close() }
                 try connection.start()
-                let state = try connection.request(["type": "get_state"])
                 let data = try connection.request(["type": "get_available_models"])
+                var state = try connection.request(["type": "get_state"])
+                // Some user extensions register their models asynchronously at
+                // startup; re-read the active model after the inventory request
+                // so the default marker matches the real account default.
+                if Self.currentModel(state) == nil {
+                    state = try connection.request(["type": "get_state"])
+                }
                 return try PiModelCatalog.models(state: state, data: data)
             }.value
         } onCancel: { connection.cancel() }
@@ -490,10 +496,16 @@ public struct PiTextTransport: Sendable {
         return count > 0 ? count : nil
     }
 
-    static func modelName(_ state: [String: Any], fallback: String) -> String {
+    static func currentModel(_ state: [String: Any]) -> (provider: String, id: String)? {
         guard let model = state["model"] as? [String: Any],
-              let provider = model["provider"] as? String, let id = model["id"] as? String else { return fallback }
-        return provider + "/" + id
+              let provider = model["provider"] as? String, provider != "unknown",
+              let id = model["id"] as? String, id != "unknown" else { return nil }
+        return (provider, id)
+    }
+
+    static func modelName(_ state: [String: Any], fallback: String) -> String {
+        guard let current = currentModel(state) else { return fallback }
+        return current.provider + "/" + current.id
     }
 
     public func send(_ batch: AIBatch, checked: @escaping @Sendable () async -> Void = {}) async throws -> AIBatch {
