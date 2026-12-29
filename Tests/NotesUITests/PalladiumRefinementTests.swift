@@ -187,6 +187,16 @@ final class PalladiumRefinementTests: XCTestCase {
         XCTAssertNil(restored.models(for: configuration))
     }
 
+    @MainActor func testCLIProxyClaudeCatalogUsesShorterRefreshWindow() {
+        let proxy = ProviderCatalogKey(AIProviderConfiguration(provider: .claudeCode, executablePath: "/Users/example/Library/Application Support/CLIProxyAPI/claude-proxy"))
+        XCTAssertEqual(ProviderCatalogStore.interval(for: proxy), ProviderCatalogStore.proxyRefreshInterval)
+        XCTAssertEqual(ProviderCatalogStore.currentVersionForTesting, 4)
+        let direct = ProviderCatalogKey(AIProviderConfiguration(provider: .claudeCode, executablePath: "/usr/local/bin/claude"))
+        XCTAssertEqual(ProviderCatalogStore.interval(for: direct), ProviderCatalogStore.refreshInterval)
+        let codexProxy = ProviderCatalogKey(AIProviderConfiguration(provider: .codexCLI, executablePath: "/Users/example/Library/Application Support/CLIProxyAPI/codex-proxy"))
+        XCTAssertEqual(ProviderCatalogStore.interval(for: codexProxy), ProviderCatalogStore.refreshInterval)
+    }
+
     @MainActor func testCatalogCoalescesRefreshesAndRetainsStaleModelsOnFailure() async throws {
         let (model, root) = try environment(); defer { clean(model, root) }
         var calls = 0, fail = false

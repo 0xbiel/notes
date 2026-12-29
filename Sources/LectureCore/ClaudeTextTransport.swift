@@ -86,7 +86,9 @@ public struct ClaudeTextTransport: Sendable {
     }
 
     public func models() async throws -> [AIProviderModel] {
-        let models = ClaudeModel.catalog(version: try await installedVersion())
+        let version = try await installedVersion()
+        let proxy = try? await CLIProxyModelCatalog.fetchClaudeModels(configuration)
+        let models = ClaudeModel.catalog(version: version, proxy: proxy)
         guard !models.isEmpty else { throw MediaError.invalid("Esta versión de Claude Code es demasiado antigua. Actualiza su instalación fuera de Palladium.") }
         return models
     }
