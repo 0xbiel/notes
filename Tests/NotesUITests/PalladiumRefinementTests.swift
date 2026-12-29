@@ -195,6 +195,8 @@ final class PalladiumRefinementTests: XCTestCase {
         XCTAssertEqual(ProviderCatalogStore.interval(for: direct), ProviderCatalogStore.refreshInterval)
         let codexProxy = ProviderCatalogKey(AIProviderConfiguration(provider: .codexCLI, executablePath: "/Users/example/Library/Application Support/CLIProxyAPI/codex-proxy"))
         XCTAssertEqual(ProviderCatalogStore.interval(for: codexProxy), ProviderCatalogStore.refreshInterval)
+        let otherClaudePath = ProviderCatalogKey(AIProviderConfiguration(provider: .claudeCode, executablePath: "/Users/example/Library/Application Support/CLIProxyAPI/not-claude-proxy"))
+        XCTAssertEqual(ProviderCatalogStore.interval(for: otherClaudePath), ProviderCatalogStore.refreshInterval)
     }
 
     @MainActor func testCatalogCoalescesRefreshesAndRetainsStaleModelsOnFailure() async throws {

@@ -127,6 +127,39 @@ final class ModelSelectorTests: XCTestCase {
         XCTAssertNotNil(preferences.reasoningModel)
     }
 
+    @MainActor func testReselectingTheActiveModelPreservesChoicesAndMissingFavoritesLeaveNoRanksGap() async throws {
+        let (model, root) = try environment()
+        defer { model.media?.shutdown(); model.ai?.stop(); try? FileManager.default.removeItem(at: root) }
+        let (preferences, ai) = try populatedPreferences(model)
+        defer { ai.stop() }
+        try await seedCatalogs(preferences, ai)
+
+        preferences.draft.selected.reasoningEffort = "high"
+        preferences.draft.selected.fastMode = true
+        preferences.selectModel("claude-opus-5-5", provider: .claudeCode)
+        XCTAssertEqual(preferences.draft.selected.reasoningEffort, "high")
+        XCTAssertEqual(preferences.draft.selected.fastMode, true)
+        preferences.selectModel("claude-sonnet-5-5", provider: .claudeCode)
+        XCTAssertEqual(preferences.draft.selected.model, "claude-sonnet-5-5")
+        XCTAssertNil(preferences.draft.selected.reasoningEffort)
+        XCTAssertEqual(preferences.draft.selected.fastMode, false)
+
+        var claudeOptions = AIProviderModelPreferences()
+        claudeOptions.favorites = ["removed-model", "claude-opus-5-5", "claude-sonnet-5-5"]
+        preferences.draft.modelPreferences?["claudeCode"] = claudeOptions
+        let selector = AIModelSelectorPopover(preferences: preferences, onSelect: {}, manageProviders: {})
+        let ranks = selector.entries.filter(\.favorite).compactMap(\.rank).sorted()
+        XCTAssertEqual(ranks, [1, 2, 3])
+        let claudeRanks = selector.entries.filter { $0.provider == .claudeCode && $0.favorite }.compactMap(\.rank).sorted()
+        XCTAssertEqual(claudeRanks, [2, 3])
+
+        preferences.draft.selectedProvider = .claudeCode
+        preferences.draft.claudeCode.executablePath = "/Users/example/Library/Application Support/CLIProxyAPI/claude-proxy"
+        XCTAssertEqual(preferences.catalogRefreshInterval, ProviderCatalogStore.proxyRefreshInterval)
+        preferences.draft.claudeCode.executablePath = "/usr/local/bin/claude"
+        XCTAssertEqual(preferences.catalogRefreshInterval, ProviderCatalogStore.refreshInterval)
+    }
+
     /// Set NOTES_MODEL_SELECTOR_SCREENSHOT to a directory to keep the renders.
     @MainActor func testModelSelectorPopoverRendersInBothAppearances() async throws {
         let (model, root) = try environment()

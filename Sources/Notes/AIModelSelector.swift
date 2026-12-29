@@ -59,6 +59,7 @@ struct AIModelSelectorPopover: View {
     @State private var highlightedRow: String?
     @StateObject private var rail = ModelListRailModel()
     @State private var scrollTarget: NotesAIProvider?
+    @State private var keyboardScrollTarget: String?
     @FocusState private var searchFocused: Bool
     @AppStorage("notes.language") private var language = "es"
     @AppStorage("notes.accent") private var accent = ""
@@ -80,31 +81,38 @@ struct AIModelSelectorPopover: View {
         Self.providers.filter { preferences.draft.configuration(for: $0).accountSendingAllowed }
     }
 
-    private var entries: [SelectorEntry] {
+    var entries: [SelectorEntry] {
         let rates = preferences.usageRates
+        let available = allowedProviders.flatMap { provider -> [SelectorEntry] in
+            let options = preferences.draft.modelPreferences?[provider.rawValue] ?? .init()
+            return preferences.models(for: provider).filter { !options.hidden.contains($0.id) }.map { model in
+                let rate = ModelPricingInfo.rate(for: model.id, rates: rates)
+                return SelectorEntry(
+                    provider: provider,
+                    model: model,
+                    favorite: options.favorites.contains(model.id),
+                    rank: nil,
+                    rate: rate,
+                    isFree: ModelPricingInfo.isFree(provider: provider, rate: rate)
+                )
+            }
+        }
+        // Number only favorites that are actually listed, so a removed model
+        // leaves no gaps in the displayed ranks and Cmd+1…9 shortcuts.
+        let availableIDs = Set(available.map(\.id))
         var favoriteRank: [String: Int] = [:]
         var rank = 0
         for provider in allowedProviders {
             let options = preferences.draft.modelPreferences?[provider.rawValue] ?? .init()
             for identifier in options.favorites {
                 let id = provider.rawValue + "." + identifier
-                if favoriteRank[id] == nil { rank += 1; favoriteRank[id] = rank }
+                if availableIDs.contains(id), favoriteRank[id] == nil { rank += 1; favoriteRank[id] = rank }
             }
         }
-        return allowedProviders.flatMap { provider -> [SelectorEntry] in
-            let options = preferences.draft.modelPreferences?[provider.rawValue] ?? .init()
-            return preferences.models(for: provider).filter { !options.hidden.contains($0.id) }.map { model in
-                let rate = ModelPricingInfo.rate(for: model.id, rates: rates)
-                let id = provider.rawValue + "." + model.id
-                return SelectorEntry(
-                    provider: provider,
-                    model: model,
-                    favorite: options.favorites.contains(model.id),
-                    rank: favoriteRank[id],
-                    rate: rate,
-                    isFree: ModelPricingInfo.isFree(provider: provider, rate: rate)
-                )
-            }
+        return available.map { entry in
+            guard let rank = favoriteRank[entry.id] else { return entry }
+            return SelectorEntry(provider: entry.provider, model: entry.model, favorite: entry.favorite,
+                                 rank: rank, rate: entry.rate, isFree: entry.isFree)
         }
     }
 
@@ -374,6 +382,13 @@ struct AIModelSelectorPopover: View {
                 .onChange(of: flat) { _, _ in
                     proxy.scrollTo("model-list-top", anchor: .top)
                 }
+                .onChange(of: keyboardScrollTarget) { _, target in
+                    guard let target else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) {
+                        proxy.scrollTo(target, anchor: .center)
+                    }
+                    keyboardScrollTarget = nil
+                }
             }
         }
     }
@@ -529,14 +544,11 @@ struct AIModelSelectorPopover: View {
     }
 
     private func activateIfNeeded(_ entry: SelectorEntry) {
-        guard !isSelected(entry) else { return }
-        preferences.draft.selectedProvider = entry.provider
-        preferences.selectModel(entry.model.id)
+        preferences.selectModel(entry.model.id, provider: entry.provider)
     }
 
     private func choose(_ entry: SelectorEntry) {
-        preferences.draft.selectedProvider = entry.provider
-        preferences.selectModel(entry.model.id)
+        preferences.selectModel(entry.model.id, provider: entry.provider)
         onSelect()
     }
 
@@ -549,11 +561,14 @@ struct AIModelSelectorPopover: View {
         guard !list.isEmpty else { return }
         let current = highlightedEntry.flatMap { entry in list.firstIndex { $0.id == entry.id } } ?? 0
         let next = min(list.count - 1, max(0, current + delta))
-        setHighlight(list[next].id)
+        let id = list[next].id
+        let row = firstRowKey(for: id)
+        setHighlight(id, row: row)
+        keyboardScrollTarget = row
     }
 }
 
-private struct SelectorEntry: Identifiable {
+struct SelectorEntry: Identifiable {
     let provider: NotesAIProvider
     let model: AIProviderModel
     let favorite: Bool

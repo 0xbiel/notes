@@ -73,7 +73,8 @@ public struct ClaudeModel: Sendable {
     public static func catalog(version: String?, proxy: [ClaudeProxyModel]?) -> [AIProviderModel] {
         guard let proxy, !proxy.isEmpty else { return catalog(version: version) }
         let served = Set(proxy.map(\.id))
-        var result = all.filter { served.contains($0.id) }.map(entry(for:))
+        let compatible = Set(supported(by: version).map(\.id))
+        var result = all.filter { served.contains($0.id) && compatible.contains($0.id) }.map(entry(for:))
         let known = Set(all.map(\.id))
         for model in proxy where !known.contains(model.id) && !isLegacyAlias(model.id) {
             var entry = AIProviderModel(id: model.id, name: model.displayName ?? displayName(for: model.id), detail: "", isDefault: false, reasoning: wide, supportsFastMode: false)

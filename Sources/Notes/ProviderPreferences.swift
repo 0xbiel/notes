@@ -176,6 +176,13 @@ final class ProviderPreferencesModel: ObservableObject {
         draft.selected.model = identifier; draft.selected.reasoningEffort = nil
         draft.selected.fastMode = false
     }
+    /// Selects a model without discarding the current reasoning and fast-mode
+    /// choices when the same provider's model is already active.
+    func selectModel(_ identifier: String, provider: NotesAIProvider) {
+        guard draft.selectedProvider != provider || draft.selected.model != identifier else { return }
+        draft.selectedProvider = provider
+        selectModel(identifier)
+    }
     func favorite(_ identifier: String) {
         favorite(identifier, provider: draft.selectedProvider)
     }
@@ -250,6 +257,9 @@ final class ProviderPreferencesModel: ObservableObject {
         }
     }
 
+    var catalogRefreshInterval: TimeInterval {
+        ProviderCatalogStore.interval(for: ProviderCatalogKey(draft.selected))
+    }
     func refreshCatalogPeriodically() async {
         // Opening Preferences must leave setup under the visible download controls.
         guard ProviderRuntime.isInstalled(draft.selected), draft.selected.accountSendingAllowed else { return }
@@ -257,7 +267,7 @@ final class ProviderPreferencesModel: ObservableObject {
             guard !Task.isCancelled else { return }
             do { _ = try await ai.modelCatalogs.refresh(draft.selected) }
             catch { if !Task.isCancelled { self.error = error.localizedDescription } }
-            do { try await Task.sleep(for: .seconds(ProviderCatalogStore.refreshInterval)) }
+            do { try await Task.sleep(for: .seconds(catalogRefreshInterval)) }
             catch { return }
         } while !Task.isCancelled
     }

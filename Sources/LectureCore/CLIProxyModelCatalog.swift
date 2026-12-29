@@ -10,10 +10,17 @@ public enum CLIProxyModelCatalog {
         let token: String
     }
 
+    /// True only for the managed launcher used to run Claude through the local
+    /// CLIProxyAPI service, not for a plain `claude` executable.
+    public static func isClaudeProxyLauncher(_ executablePath: String) -> Bool {
+        let wrapper = URL(fileURLWithPath: executablePath)
+        return wrapper.pathComponents.contains("CLIProxyAPI") && wrapper.lastPathComponent == "claude-proxy"
+    }
+
     static func connection(_ configuration: AIProviderConfiguration) -> Connection? {
         guard configuration.provider == .claudeCode else { return nil }
+        guard isClaudeProxyLauncher(configuration.executablePath) else { return nil }
         let wrapper = URL(fileURLWithPath: configuration.executablePath)
-        guard wrapper.pathComponents.contains("CLIProxyAPI"), wrapper.lastPathComponent == "claude-proxy" else { return nil }
         let script = (try? String(contentsOf: wrapper, encoding: .utf8)) ?? ""
         let base = baseURL(from: script) ?? URL(string: "http://127.0.0.1:8317")!
         guard let scheme = base.scheme?.lowercased(), ["http", "https"].contains(scheme),
@@ -54,13 +61,16 @@ public enum CLIProxyModelCatalog {
         settings.timeoutIntervalForRequest = 5
         settings.timeoutIntervalForResource = 8
         settings.httpShouldSetCookies = false
+        settings.urlCache = nil
         let client = session ?? URLSession(configuration: settings)
         defer { if session == nil { client.finishTasksAndInvalidate() } }
         var request = URLRequest(url: connection.baseURL.appendingPathComponent("v1/models"))
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue(connection.token, forHTTPHeaderField: "x-api-key")
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        let (data, response) = try await client.data(for: request)
+        // Never follow a redirect: the local client key must only be sent to
+        // the validated loopback origin, never to a redirected destination.
+        let (data, response) = try await client.data(for: request, delegate: CLIProxyNoRedirects())
         guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 2_000_000 else {
             throw MediaError.invalid("CLIProxyAPI no devolvió el catálogo de modelos.")
         }
@@ -84,5 +94,13 @@ public enum CLIProxyModelCatalog {
             result.append(.init(id: id, displayName: row["display_name"] as? String))
         }
         return result
+    }
+}
+
+/// Refuses every HTTP redirect for the CLIProxy model list request so the
+/// local client key cannot be forwarded outside the validated loopback server.
+private final class CLIProxyNoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

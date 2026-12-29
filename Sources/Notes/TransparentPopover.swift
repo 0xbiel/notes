@@ -63,7 +63,7 @@ final class PopoverCoordinator: NSObject {
     weak var anchorView: NSView?
     private var binding: Binding<Bool> = .constant(false)
     private var panel: TransparentPopoverPanel?
-    private var hostingView: NSView?
+    private var hostingView: NSHostingView<PopoverSizedContent>?
     private var contentSize: CGSize = .zero
     private var globalMonitor: Any?
     private var localMonitor: Any?
@@ -74,14 +74,20 @@ final class PopoverCoordinator: NSObject {
         anchorView = anchor
         binding = isPresented
         if isPresented.wrappedValue {
-            if panel == nil { show(content: content) }
+            if let hostingView {
+                hostingView.rootView = PopoverSizedContent(content: content) { [weak self] size in
+                    self?.contentSizeChanged(size)
+                }
+            } else if panel == nil {
+                show(content: content)
+            }
         } else if panel != nil {
             hide(notify: false)
         }
     }
 
     func tearDown() {
-        hide(notify: false)
+        hide(notify: false, restoreFocus: false)
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -107,20 +113,20 @@ final class PopoverCoordinator: NSObject {
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
         hosting.autoresizingMask = [.width, .height]
-        panel.contentView = hosting
         panel.alphaValue = 0
         panel.setFrame(NSRect(origin: anchorScreenRect(anchor).origin, size: CGSize(width: 1, height: 1)), display: false)
 
         self.panel = panel
         self.hostingView = hosting
         contentSize = .zero
+        panel.contentView = hosting
 
         panel.orderFront(nil)
         panel.makeKey()
-        installMonitors(anchorWindow: anchorWindow)
+        installMonitors()
 
         resignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.dismiss() }
+            Task { @MainActor in self?.hide(notify: true, restoreFocus: false) }
         }
         let center = NotificationCenter.default
         anchorWindowObservers.append(center.addObserver(forName: NSWindow.didMoveNotification, object: anchorWindow, queue: .main) { [weak self] _ in
@@ -131,7 +137,9 @@ final class PopoverCoordinator: NSObject {
         })
     }
 
-    private func hide(notify: Bool) {
+    private func hide(notify: Bool, restoreFocus: Bool = true) {
+        let wasKey = panel?.isKeyWindow == true
+        let anchorWindow = anchorView?.window
         removeMonitors()
         anchorWindowObservers.forEach { NotificationCenter.default.removeObserver($0) }
         anchorWindowObservers = []
@@ -141,6 +149,9 @@ final class PopoverCoordinator: NSObject {
         panel = nil
         hostingView = nil
         contentSize = .zero
+        if restoreFocus, wasKey, NSApp.isActive, let anchorWindow, anchorWindow.isVisible {
+            anchorWindow.makeKey()
+        }
         if notify {
             binding.wrappedValue = false
         }
@@ -148,9 +159,7 @@ final class PopoverCoordinator: NSObject {
 
     private func dismiss() {
         guard panel != nil else { return }
-        let anchorWindow = anchorView?.window
         hide(notify: true)
-        anchorWindow?.makeKey()
     }
 
     private func contentSizeChanged(_ size: CGSize) {
@@ -191,9 +200,9 @@ final class PopoverCoordinator: NSObject {
         return window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
     }
 
-    private func installMonitors(anchorWindow: NSWindow) {
+    private func installMonitors() {
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            Task { @MainActor in self?.dismiss() }
+            Task { @MainActor in self?.hide(notify: true, restoreFocus: false) }
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             var result: NSEvent? = event

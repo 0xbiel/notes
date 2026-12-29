@@ -7,6 +7,7 @@ struct AIReasoningSelector: View {
     var modelName: String? = nil
     var modelID: String? = nil
     var provider: NotesAIProvider? = nil
+    var providerAccent: String? = nil
     var rates: [String: ProviderModelRate] = ProviderUsagePricing.builtIn
     var defaultReasoning: String? = nil
     var fastMode: Binding<Bool>? = nil
@@ -49,6 +50,7 @@ struct AIReasoningSelector: View {
                     isFree: isFree,
                     reasoning: $selection,
                     fastMode: fastMode,
+                    accent: providerAccent,
                     defaultReasoning: defaultReasoning
                 )
                 .frame(width: 292)

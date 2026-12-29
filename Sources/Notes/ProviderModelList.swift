@@ -35,7 +35,7 @@ struct ProviderModelList: View {
                 }.buttonStyle(.plain).accessibilityIdentifier("provider.model.default")
             }
             if let chosen = preferences.reasoningModel {
-                AIReasoningSelector(levels: chosen.reasoning, modelName: chosen.name, modelID: chosen.id, provider: preferences.draft.selectedProvider, rates: preferences.usageRates, defaultReasoning: chosen.defaultReasoningEffort, fastMode: preferences.fastModeSelection, selection: preferences.reasoningSelection)
+                AIReasoningSelector(levels: chosen.reasoning, modelName: chosen.name, modelID: chosen.id, provider: preferences.draft.selectedProvider, providerAccent: preferences.draft.selected.accentColor, rates: preferences.usageRates, defaultReasoning: chosen.defaultReasoningEffort, fastMode: preferences.fastModeSelection, selection: preferences.reasoningSelection)
                     .accessibilityIdentifier("provider.reasoning")
             }
             if !preferences.models.isEmpty {

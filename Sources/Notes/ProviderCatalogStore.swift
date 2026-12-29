@@ -49,7 +49,7 @@ struct ProviderCatalogKey: Codable, Hashable {
     }
 
     static func interval(for key: ProviderCatalogKey) -> TimeInterval {
-        key.provider == .claudeCode && key.executable.contains("CLIProxyAPI") ? proxyRefreshInterval : refreshInterval
+        key.provider == .claudeCode && CLIProxyModelCatalog.isClaudeProxyLauncher(key.executable) ? proxyRefreshInterval : refreshInterval
     }
 
     func models(for configuration: AIProviderConfiguration) -> [AIProviderModel]? {

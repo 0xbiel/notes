@@ -50,6 +50,12 @@ final class CLIProxyModelCatalogTests: XCTestCase {
         let noDefault = ClaudeModel.catalog(version: "2.1.354", proxy: [ClaudeProxyModel(id: "claude-opus-5-5")])
         XCTAssertEqual(noDefault.map(\.id), ["claude-opus-5-5"])
         XCTAssertEqual(noDefault.first?.isDefault, true)
+
+        // Proxy availability does not bypass the CLI minimum for known models.
+        let oldCLI = ClaudeModel.catalog(version: "2.1.300", proxy: proxy)
+        XCTAssertFalse(oldCLI.contains { $0.id == "claude-fable-5-2" })
+        XCTAssertTrue(oldCLI.contains { $0.id == "claude-opus-5-6" })
+        XCTAssertTrue(oldCLI.contains { $0.id == "claude-mythos-5-3" })
     }
 
     func testWrapperDiscoveryUsesOnlyLocalClientKey() throws {
