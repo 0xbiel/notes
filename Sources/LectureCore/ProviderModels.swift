@@ -8,6 +8,9 @@ public struct AIProviderModel: Codable, Equatable, Sendable, Identifiable {
     public var reasoning: [String]
     public var supportsFastMode: Bool? = nil
     public var defaultReasoningEffort: String? = nil
+    /// Per-million-token prices reported by the provider's own model catalog,
+    /// when it publishes them (Pi models include current cost metadata).
+    public var usageRate: ProviderModelRate? = nil
     public init(id: String, name: String, detail: String = "", isDefault: Bool = false, reasoning: [String] = [], supportsFastMode: Bool? = nil) {
         self.id = id; self.name = name; self.detail = detail; self.isDefault = isDefault; self.reasoning = reasoning; self.supportsFastMode = supportsFastMode
     }
@@ -133,6 +136,7 @@ extension NotesProviderTransport {
         }
         if configuration.provider == .antigravity { return try await AntigravityTextTransport(store: store, configuration: configuration).models() }
         if configuration.provider == .claudeCode { return try await ClaudeTextTransport(store: store, configuration: configuration).models() }
+        if configuration.provider == .pi { return try await PiTextTransport(store: store, configuration: configuration).models() }
         let environment = try Self.codexEnvironment(configuration)
         let directory = try temporaryDirectory()
         let connection = ProviderRPCConnection(configuration: configuration, directory: directory, environment: environment, arguments: ["app-server"] + (try ProviderLaunchArguments.resolve(configuration)) + ["--config", "mcp_servers={}", "--disable", "hooks"])

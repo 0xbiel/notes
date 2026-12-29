@@ -25,10 +25,14 @@ struct ProviderCatalogKey: Codable, Hashable {
         /// Raised when lists fetched by older versions are incomplete, so they are fetched again
         /// at once. Version 2: Antigravity lists its Claude and GPT models.
         /// Version 3: each Antigravity model appears once, with its thinking levels.
+        /// Version 4: Claude catalogs can come from CLIProxyAPI's live model list.
+        /// Version 5: exclude CLIProxy's cloaked OpenAI aliases from Claude catalogs.
         var version: Int? = nil
-        static let current = 3
+        static let current = 5
     }
     static let refreshInterval: TimeInterval = 60 * 60
+    static let proxyRefreshInterval: TimeInterval = 5 * 60
+    static var currentVersionForTesting: Int { Entry.current }
     @Published private(set) var entries: [NotesAIProvider: Entry] = [:]
     private let workspace: SafeWorkspace
     private let fetch: (AIProviderConfiguration) async throws -> [AIProviderModel]
@@ -44,6 +48,10 @@ struct ProviderCatalogKey: Codable, Hashable {
         }
     }
 
+    static func interval(for key: ProviderCatalogKey) -> TimeInterval {
+        key.provider == .claudeCode && CLIProxyModelCatalog.isClaudeProxyLauncher(key.executable) ? proxyRefreshInterval : refreshInterval
+    }
+
     func models(for configuration: AIProviderConfiguration) -> [AIProviderModel]? {
         guard let entry = entries[configuration.provider], entry.key == ProviderCatalogKey(configuration) else { return nil }
         return entry.models
@@ -56,7 +64,7 @@ struct ProviderCatalogKey: Codable, Hashable {
         guard configuration.accountSendingAllowed else { return models(for: configuration) ?? [] }
         if let task = pending[key] { return try await task.value }
         if !force, let entry = entries[key.provider], entry.key == key,
-           entry.version == Entry.current, now.timeIntervalSince(entry.fetchedAt) < Self.refreshInterval { return entry.models }
+           entry.version == Entry.current, now.timeIntervalSince(entry.fetchedAt) < Self.interval(for: key) { return entry.models }
         if !force, let (failedAt, message) = failures[key], now.timeIntervalSince(failedAt) < 300 {
             if let cached = models(for: configuration) { return cached }
             throw MediaError.invalid(message)

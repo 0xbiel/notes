@@ -22,6 +22,8 @@ public struct NotesProviderTransport: Sendable {
             return try await ClaudeTextTransport(store: store, configuration: configuration).diagnose()
         case .antigravity:
             return try await AntigravityTextTransport(store: store, configuration: configuration).diagnose()
+        case .pi:
+            return try await PiTextTransport(store: store, configuration: configuration).diagnose()
         }
     }
 
@@ -38,6 +40,9 @@ public struct NotesProviderTransport: Sendable {
         }
         if configuration.provider == .claudeCode {
             return try await ClaudeTextTransport(store: store, configuration: configuration).send(batch, checked: checked)
+        }
+        if configuration.provider == .pi {
+            return try await PiTextTransport(store: store, configuration: configuration).send(batch, checked: checked)
         }
         _ = try await diagnose(configuration)
         try Task.checkCancellation()

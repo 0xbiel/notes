@@ -23,9 +23,9 @@ Claude Code and the per-provider options were reviewed against commit `8c777fbfa
 
 ## Settings contract for the UI worker
 
-- `AIProviderSettings` holds `selectedProvider` and separate `openCode`, `codexCLI`, `claudeCode`, and `antigravity` configurations. `selected` reads or updates the selected configuration; `settings[provider]` does the same for any provider. Settings saved before a provider existed load with that provider's defaults.
+- `AIProviderSettings` holds `selectedProvider` and separate `openCode`, `codexCLI`, `claudeCode`, `antigravity`, and `pi` configurations. `selected` reads or updates the selected configuration; `settings[provider]` does the same for any provider. Settings saved before a provider existed load with that provider's defaults.
 - Configuration fields: `executablePath`, `model`, `homePath`, `harnessPath`, `accountSendingAllowed`. Paths are absolute, and models are identifiers, not shell arguments. `default` leaves the account provider's model selection to its runtime.
-- Optional fields follow T3 Code's provider settings and are absent until set: `displayName`, `accentColor`, `environment`, `launchArguments`, `shadowHomePath` (Codex), `autoCompactWindow` (Claude), and `authMethod`, `gcpProject`, `gcpLocation` (Antigravity).
+- Optional fields follow T3 Code's provider settings and are absent until set: `displayName`, `accentColor`, `environment`, `launchArguments`, `shadowHomePath` (Codex), `autoCompactWindow` (Claude), and `authMethod`, `gcpProject`, `gcpLocation` (Antigravity). Pi uses `homePath` as `PI_CODING_AGENT_DIR` for another account or config directory.
 - `AIController.providerSettings` exposes the local settings. Save through `saveProviderSettings(_:)`, which validates and refuses changes during a running request. Persistence is workspace-local `session-storage/ai-provider-settings.json` with no credential fields.
 - `AIController.modelCatalogs` shares catalogs across selectors and preferences. Last successful metadata persists in `session-storage/ai-model-catalogs.json` and appears immediately after reopening or relaunching. Catalogs refresh after one hour; concurrent requests share a fetch, failures retain the last catalog with a five-minute retry delay, and the installation check forces a refresh. Provider executable, home and harness paths identify matching catalogs; changing the model or reasoning does not invalidate them. Disabled providers are not fetched.
 - `NotesProviderTransport.diagnose(_:)` is asynchronous and prepares missing managed runtimes before checking: effective-config verification for OpenCode, version/help for Codex, ACP initialize for Antigravity. It does not authenticate, send a prompt, or open a browser. A passing diagnostic does not prove login, quota, model availability, or generation.
@@ -53,6 +53,8 @@ Codex uses ephemeral JSON execution in a private empty directory, disables ambie
 
 Antigravity uses native ACP, not the desktop GUI executable. It checks global hooks/MCP, disables client filesystem/terminal capabilities, denies server tool/permission requests, and requires an end-turn text result matching the batch schema. Helper cancellation and a 90-second timeout terminate the isolated process group when available, with forced termination fallback. ACP exit synchronization avoids Foundation's cross-thread `waitUntilExit` hang.
 
+Pi follows T3 Code's RPC integration (`PiAdapter`): a short-lived `pi --mode rpc --no-session` process runs in a private empty directory. Palladium enforces `--no-tools`, `--no-mcp`, `--no-skills`, `--no-prompt-templates`, `--no-context-files` and `--no-approve`, disables automatic compaction, denies extension UI dialogs, rejects tool events, and controls the model and thinking level over RPC. User-level Pi configuration and extensions remain available so existing `pi` sign-in and provider extensions (such as the OpenCode Console provider) keep working; project-local configuration is never trusted. Model discovery asks `get_state` and `get_available_models` in an offline RPC process, mapping `provider/model` slugs, reasoning levels from `thinkingLevelMap`, and per-million prices into the catalog. Image attachments are sent as base64 RPC prompt blocks. Launch arguments accept only `--no-extensions`, `--no-themes`, `--offline` and `--verbose`; Palladium manages the model, reasoning, tools, sessions and RPC format.
+
 Selected spans plus bounded note context are sent; audio and full local note snapshots are not. Proposals default to review before application. General preferences can authorize additions only or additions/corrections/retractions in the linked note. Unknown or legacy permissions remain review-only; each queued batch snapshots its permission and also obeys the current, potentially more restrictive permission. Uncertain proposals, ASR overlaps, dirty drafts and stale notes are not automatically applied. Automatic changes use the existing journal and undo history. Account results have unknown cost (`reportedCost == nil`), not an invented zero price.
 
 ## Provider options
@@ -66,12 +68,13 @@ Providers keeps the provider list on the left and independently scrolling settin
 | Claude | Binary path, `CLAUDE_CONFIG_DIR` path, auto-compact after, launch arguments |
 | Antigravity | Sign-in method, API key, GCP project, GCP location, binary path, plus Palladium's profile folder and `localharness_external` |
 | OpenCode | Binary path, plus Palladium's retention switch |
+| Pi | Binary path, `PI_CODING_AGENT_DIR` path, launch arguments (`--no-extensions`, `--no-themes`, `--offline`, `--verbose`) |
 
 Differences from T3 Code, each deliberate:
 
 - OpenCode has no server URL or password. Palladium verifies the effective configuration of a CLI it starts itself; an external server could not be verified.
 - Sensitive values (environment variables marked sensitive, the Antigravity API key) are stored in macOS Keychain under `Palladium.Providers`. Settings and queued batches hold the variable name only, and a request fails with a clear message when its secret is missing.
-- Launch arguments precede Palladium's own options, and options Palladium manages are refused when saving: for Claude the model, tools, permissions, MCP, directories, system prompt and output format; for Codex anything other than `--config`, `--enable`, `--disable` and `--strict-config`, and those when they target a managed key or a disabled feature.
+- Launch arguments precede Palladium's own options, and options Palladium manages are refused when saving: for Claude the model, tools, permissions, MCP, directories, system prompt and output format; for Codex anything other than `--config`, `--enable`, `--disable` and `--strict-config`, and those when they target a managed key or a disabled feature; for Pi only the four non-isolation flags listed above.
 - Instance variables are applied before the variables a transport enforces, so an account directory or isolation setting cannot be overridden from the environment list.
 - The Codex shadow home is where `auth.json` is read from; Palladium's requests do not share session state with `CODEX_HOME`.
 - Antigravity's Google-account method leaves the profile untouched. Another method writes `antigravity-acp/settings.json` in the profile, as T3 Code does, because the agent reads the method and GCP target from it. These methods are ported without a live account to verify them.
@@ -99,7 +102,7 @@ Thinking, speed, editing autonomy and language use the same compact titled popov
 
 `NotesProviderTransport.sendNotebook` uses the existing selected account and a separate `NotebookTextRequest` / `NotebookAssistantResponse` protocol. Document read requests are structured data processed by Palladium. Notebook Codex requests use the connected harness with live web search enabled; shell execution, direct filesystem writes and MCP tools remain disabled. Notebook Claude requests add Claude's web search under the same limits. Other providers retain their own available source capabilities. Only notebook-relative paths and selected text context are sent. The local controller enforces notebook ownership, loaded-file anchors, cancellation, and unchanged draft/disk snapshots before committing.
 
-Codex and Claude receive the notebook JSON output schema. Antigravity uses its existing isolated text generation connection. OpenCode verifies a notebook-specific system prompt without an application-defined token ceiling while retaining its existing privacy/zero-price policy. The transcription prompt, schema and output ceiling remain separate. Successful text edits produce one local checkpoint; provider errors never trigger account or model fallback.
+Codex and Claude receive the notebook JSON output schema. Antigravity uses its existing isolated text generation connection. Pi receives the schema in its system prompt over the isolated RPC transport. OpenCode verifies a notebook-specific system prompt without an application-defined token ceiling while retaining its existing privacy/zero-price policy. The transcription prompt, schema and output ceiling remain separate. Successful text edits produce one local checkpoint; provider errors never trigger account or model fallback.
 
 Notebook response validation reports the exact rejected field/count or incompatible action combination instead of a generic invalid-response message. Notebook responses, edits, reads, generated files and quiz content have no application-imposed count or text-size caps. Action sequencing, valid JSON and filesystem safety remain enforced; providers still have their own context and generation constraints. JSON and protocol-validation failures permit one automatic corrective generation with the same provider/model and the precise violation; no rejected edits are applied. A second failure displays its local diagnostic ID, or explicitly reports that the diagnostic could not be saved.
 
@@ -111,7 +114,7 @@ Palladium discovers normal PATH, `~/.local/bin`, Homebrew, and its own managed
 installations. It does not discover T3 tools or profiles. A manually entered
 absolute path may still point to a T3 binary.
 
-Missing managed Codex, Claude Code, and OpenCode installations are prepared on
+Missing managed Codex, Claude Code, OpenCode, and Pi installations are prepared on
 first use, under `~/Library/Application Support/Palladium/Providers`. Palladium
 downloads a private Node LTS runtime from nodejs.org, verifies its SHA-256 against
 the published checksum list, and installs the provider's published npm package.

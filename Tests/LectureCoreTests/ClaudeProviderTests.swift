@@ -167,12 +167,17 @@ final class ClaudeProviderTests: XCTestCase {
     }
 
     func testClaudeCatalogFollowsTheInstalledVersion() {
-        XCTAssertEqual(ClaudeModel.version(from: "2.1.296 (Claude Code)\n"), "2.1.296")
+        XCTAssertEqual(ClaudeModel.version(from: "2.1.354 (Claude Code)\n"), "2.1.354")
         XCTAssertNil(ClaudeModel.version(from: "command not found"))
-        let current = ClaudeModel.catalog(version: "2.1.296")
+        let current = ClaudeModel.catalog(version: "2.1.354")
         XCTAssertEqual(current.count, ClaudeModel.all.count)
         XCTAssertEqual(Set(current.map(\.id)).count, current.count)
-        XCTAssertEqual(current.filter(\.isDefault).map(\.id), ["claude-fable-5-1"])
+        XCTAssertEqual(current.filter(\.isDefault).map(\.id), ["claude-opus-5-6"])
+        XCTAssertEqual(current.prefix(3).map(\.id), ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"])
+        XCTAssertEqual(current.first { $0.id == "claude-fable-5-2" }?.supportsFastMode, true)
+        XCTAssertEqual(current.first { $0.id == "claude-opus-5-6" }?.defaultReasoningEffort, "medium")
+        XCTAssertEqual(current.first { $0.id == "claude-sonnet-5-6" }?.defaultReasoningEffort, "medium")
+        XCTAssertEqual(current.first { $0.id == "claude-fable-5-1" }?.detail, "Legacy")
         XCTAssertEqual(current.first { $0.id == "claude-opus-5-5" }?.supportsFastMode, true)
         XCTAssertEqual(current.first { $0.id == "claude-sonnet-5-5" }?.defaultReasoningEffort, "high")
         // 2.1.280 runs Opus 5.5 but predates Sonnet 5.5 and Haiku 5.5.
@@ -180,6 +185,11 @@ final class ClaudeProviderTests: XCTestCase {
         XCTAssertTrue(older.contains("claude-opus-5-5"))
         XCTAssertFalse(older.contains("claude-sonnet-5-5"))
         XCTAssertFalse(older.contains("claude-haiku-5-5"))
+        // Fable 5.2 arrived in 2.1.321; the 5.6 models have no CLI minimum.
+        let mid = ClaudeModel.catalog(version: "2.1.300").map(\.id)
+        XCTAssertFalse(mid.contains("claude-fable-5-2"))
+        XCTAssertTrue(mid.contains("claude-opus-5-6"))
+        XCTAssertTrue(mid.contains("claude-sonnet-5-6"))
         XCTAssertFalse(ClaudeModel.catalog(version: "2.1.99").contains { $0.id == "claude-opus-4-7" })
         XCTAssertTrue(ClaudeModel.catalog(version: nil).contains { $0.id == "claude-haiku-4-5" })
         for model in current { XCTAssertNoThrow(try ProviderModelCatalog.validateID(model.id)) }
@@ -331,7 +341,8 @@ final class ClaudeProviderTests: XCTestCase {
         let diagnostic = try await transport.diagnose(configuration)
         XCTAssertEqual(diagnostic.version, "2.1.296")
         let models = try await transport.models(configuration)
-        XCTAssertEqual(models.count, ClaudeModel.all.count)
+        XCTAssertEqual(models.count, ClaudeModel.catalog(version: "2.1.296").count)
+        XCTAssertTrue(models.contains { $0.id == "claude-opus-5-6" })
 
         var media = MediaJob(notebookID: "invented", subject: "Invented", note: "Test.md", sourceName: "Invented")
         media.transcript = [.init(id: "s1", start: 0, end: 10, text: "Son dos pasos, no tres.")]

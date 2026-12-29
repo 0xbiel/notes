@@ -22,6 +22,7 @@ public actor ProviderRuntime {
         case .claudeCode: "claude"
         case .openCode: "opencode"
         case .antigravity: "antigravity-acp"
+        case .pi: "pi"
         }
     }
     public static func managedExecutable(_ provider: NotesAIProvider, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
@@ -66,6 +67,7 @@ public actor ProviderRuntime {
         case .claudeCode: return "@anthropic-ai/claude-code"
         case .openCode: return "opencode-ai"
         case .antigravity: throw MediaError.invalid("Select an existing Antigravity ACP installation and profile.")
+        case .pi: return "@earendil-works/pi-coding-agent"
         }
     }
     private func fetch(_ url: URL) async throws -> Data {

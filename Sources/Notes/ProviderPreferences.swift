@@ -16,6 +16,7 @@ final class ProviderPreferencesModel: ObservableObject {
     var readSecret: (NotesAIProvider, String) throws -> String? = { try ProviderSecrets.read($0, $1) }
     var writeSecret: (String, NotesAIProvider, String) throws -> Void = { try ProviderSecrets.save($0, provider: $1, name: $2) }
     @Published private(set) var catalogs: [NotesAIProvider: [AIProviderModel]] = [:]
+    @Published private(set) var usageRates: [String: ProviderModelRate] = ProviderUsagePricing.builtIn
     @Published private(set) var testingConnection = false
     @Published private(set) var connectionResult: ProviderConnectionTestResult?
     @Published private(set) var connectionError: String?
@@ -25,6 +26,7 @@ final class ProviderPreferencesModel: ObservableObject {
 
     init(ai: AIController) {
         self.ai = ai; draft = ai.providerSettings
+        usageRates = ProviderUsagePricing.rates(ai.outbox.workspace)
         synchronizeCatalogs()
         catalogSubscription = ai.modelCatalogs.$entries.sink { [weak self] entries in
             self?.synchronizeCatalogs(entries)
@@ -155,7 +157,17 @@ final class ProviderPreferencesModel: ObservableObject {
         return model
     }
     var reasoningSelection: Binding<String> {
-        Binding(get: { self.draft.selected.reasoningEffort ?? "auto" }, set: { self.draft.selected.reasoningEffort = $0 == "auto" ? nil : $0 })
+        Binding(
+            get: {
+                let levels = self.reasoningModel?.reasoning ?? []
+                if let effort = self.draft.selected.reasoningEffort, ReasoningLevelText.stops(levels).contains(effort) { return effort }
+                return ReasoningLevelText.defaultLevel(levels: levels, preferred: self.selectedModel?.defaultReasoningEffort) ?? ""
+            },
+            set: { value in
+                let levels = self.reasoningModel?.reasoning ?? []
+                let fallback = ReasoningLevelText.defaultLevel(levels: levels, preferred: self.selectedModel?.defaultReasoningEffort)
+                self.draft.selected.reasoningEffort = (value.isEmpty || value == "auto" || value == fallback) ? nil : value
+            })
     }
     var fastModeSelection: Binding<Bool>? {
         supportsFastMode ? Binding(get: { self.draft.selected.fastMode == true }, set: { self.draft.selected.fastMode = $0 }) : nil
@@ -163,6 +175,13 @@ final class ProviderPreferencesModel: ObservableObject {
     func selectModel(_ identifier: String) {
         draft.selected.model = identifier; draft.selected.reasoningEffort = nil
         draft.selected.fastMode = false
+    }
+    /// Selects a model without discarding the current reasoning and fast-mode
+    /// choices when the same provider's model is already active.
+    func selectModel(_ identifier: String, provider: NotesAIProvider) {
+        guard draft.selectedProvider != provider || draft.selected.model != identifier else { return }
+        draft.selectedProvider = provider
+        selectModel(identifier)
     }
     func favorite(_ identifier: String) {
         favorite(identifier, provider: draft.selectedProvider)
@@ -228,6 +247,7 @@ final class ProviderPreferencesModel: ObservableObject {
     }
 
     func loadCatalogs() async {
+        usageRates = ProviderUsagePricing.rates(ai.outbox.workspace)
         for provider in NotesAIProvider.allCases where draft.configuration(for: provider).accountSendingAllowed {
             guard !Task.isCancelled else { return }
             let configuration = draft.configuration(for: provider)
@@ -237,6 +257,9 @@ final class ProviderPreferencesModel: ObservableObject {
         }
     }
 
+    var catalogRefreshInterval: TimeInterval {
+        ProviderCatalogStore.interval(for: ProviderCatalogKey(draft.selected))
+    }
     func refreshCatalogPeriodically() async {
         // Opening Preferences must leave setup under the visible download controls.
         guard ProviderRuntime.isInstalled(draft.selected), draft.selected.accountSendingAllowed else { return }
@@ -244,7 +267,7 @@ final class ProviderPreferencesModel: ObservableObject {
             guard !Task.isCancelled else { return }
             do { _ = try await ai.modelCatalogs.refresh(draft.selected) }
             catch { if !Task.isCancelled { self.error = error.localizedDescription } }
-            do { try await Task.sleep(for: .seconds(ProviderCatalogStore.refreshInterval)) }
+            do { try await Task.sleep(for: .seconds(catalogRefreshInterval)) }
             catch { return }
         } while !Task.isCancelled
     }

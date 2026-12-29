@@ -341,6 +341,9 @@ extension NotesProviderTransport {
             case .codexCLI:
                 _ = try await diagnose(configuration)
                 text = try await CodexNotebookStreamingTransport(store: store, configuration: configuration).generate(roundPrompt, language: request.language, images: roundImages, webEnabled: request.webEnabled, usage: usage, progress: progress, session: session)
+            case .pi:
+                let instructions = NotebookAssistantProtocol.instructions(language: request.language) + "\n" + NotebookAssistantProtocol.outputInstructions + "\n" + NotebookAssistantProtocol.webInstructions(enabled: request.webEnabled, native: false)
+                text = try await PiTextTransport(store: store, configuration: configuration).generate(roundPrompt, schema: NotebookAssistantProtocol.schema, instructions: instructions, images: roundImages, usage: usage, progress: progress)
             }
             if let session, let delta {
                 var record = try session.load(); record.snapshot = delta.1; try session.save(record)

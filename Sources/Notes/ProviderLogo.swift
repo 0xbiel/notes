@@ -9,12 +9,15 @@ struct ProviderLogo: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var resource: String? {
-        switch provider { case .codexCLI: "codex"; case .claudeCode: "claude"; case .antigravity: "antigravity"; case .openCode: nil }
+        switch provider { case .codexCLI: "codex"; case .claudeCode: "claude"; case .antigravity: "antigravity"; case .openCode, .pi: nil }
     }
 
     var body: some View {
         Group {
-            if provider == .openCode {
+            if provider == .pi {
+                Text("π").font(.system(size: size * 0.78, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary).frame(width: size, height: size)
+            } else if provider == .openCode {
                 Canvas { context, bounds in
                     let scale = min(bounds.width / 32, bounds.height / 40)
                     context.translateBy(x: (bounds.width - 32 * scale) / 2, y: (bounds.height - 40 * scale) / 2)

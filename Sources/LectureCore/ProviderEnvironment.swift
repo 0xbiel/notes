@@ -110,6 +110,16 @@ public enum ProviderLaunchArguments {
         let tokens = try tokenize(configuration.launchArguments ?? "")
         switch configuration.provider {
         case .openCode, .antigravity: return []
+        case .pi:
+            let allowed: Set<String> = ["--no-extensions", "-ne", "--no-themes", "--offline", "--verbose"]
+            var result: [String] = []
+            for token in tokens {
+                guard allowed.contains(token) else {
+                    throw MediaError.invalid("Argumento de lanzamiento de Pi no admitido: " + token.prefix(60) + ". Palladium gestiona el modelo, el razonamiento, las herramientas, las sesiones y el formato RPC.")
+                }
+                result.append(token)
+            }
+            return result
         case .claudeCode:
             for token in tokens where token.hasPrefix("-") {
                 let flag = String(token.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)[0])

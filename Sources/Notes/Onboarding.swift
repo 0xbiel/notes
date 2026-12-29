@@ -100,14 +100,14 @@ struct OnboardingView: View {
             heading(text("Todo en un cuaderno", "Everything in a notebook"), text("Notas, archivos y conversaciones sobre un mismo tema, juntos.", "Notes, files and conversations about one subject, together."))
             VStack(alignment: .leading, spacing: 18) {
                 feature("book.closed", text("Cuadernos y Markdown", "Notebooks and Markdown"), text("Organiza notas en cuadernos y carpetas. Tablas, listas, fórmulas, imágenes, LaTeX y PDF.", "Organize notes into notebooks and folders. Tables, checklists, math, images, LaTeX and PDF."))
-                feature("sparkles", text("Un asistente que conoce tu cuaderno", "An assistant that knows your notebook"), text("Chatea con Claude Code, Codex, Antigravity u OpenCode. Puede leer tus documentos, buscar en la web y editar notas.", "Chat with Claude Code, Codex, Antigravity or OpenCode. It can read your documents, search the web and edit notes."))
+                feature("sparkles", text("Un asistente que conoce tu cuaderno", "An assistant that knows your notebook"), text("Chatea con Claude Code, Codex, Antigravity, OpenCode o Pi. Puede leer tus documentos, buscar en la web y editar notas.", "Chat with Claude Code, Codex, Antigravity, OpenCode or Pi. It can read your documents, search the web and edit notes."))
                 feature("waveform", text("Dictado", "Dictation"), text("Habla en el chat con un modelo Whisper local o con la API de OpenAI.", "Speak into the chat with a local Whisper model or the OpenAI API."))
                 feature("lock", text("Tus datos, en tu Mac", "Your data, on your Mac"), text("Notas y chats se guardan en local. Un proveedor solo recibe lo que necesita cada petición.", "Notes and chats are stored locally. A provider only receives what each request needs."))
             }.padding(20).modifier(NotebookInputSurface(radius: 16, borderOpacity: 0.25))
         }.padding(.horizontal, 24)
     }
 
-    private static let providers: [NotesAIProvider] = [.claudeCode, .codexCLI, .antigravity, .openCode]
+    private static let providers: [NotesAIProvider] = [.claudeCode, .codexCLI, .antigravity, .openCode, .pi]
     private var setup: some View {
         VStack(spacing: 26) {
             heading(text("Hazlo tuyo", "Make it yours"), text("Puedes cambiarlo todo más tarde en Preferencias.", "You can change all of this later in Preferences."))

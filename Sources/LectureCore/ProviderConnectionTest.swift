@@ -43,6 +43,9 @@ public enum ProviderConnectionTest {
             reply = try await AntigravityTextTransport(store: store, configuration: testConfiguration).generate(prompt)
         case .openCode:
             reply = try await OpenRouterHarness(store: store, configuration: configuration).connectionProbe()
+        case .pi:
+            let schema: [String: Any] = ["type": "object", "additionalProperties": false, "required": ["ok"], "properties": ["ok": ["type": "boolean", "enum": [true]]]]
+            reply = try await PiTextTransport(store: store, configuration: testConfiguration).generate(prompt, schema: schema, instructions: "Return the requested JSON. Do not use tools.")
         }
         try validateReply(reply)
         try Task.checkCancellation()

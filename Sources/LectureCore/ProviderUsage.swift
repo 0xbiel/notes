@@ -141,6 +141,9 @@ public enum ProviderUsagePricing {
     }
 
     public static let builtIn: [String: ProviderModelRate] = [
+        "claude-fable-5-2": .init(input: 8, cachedInput: 0.2, cacheWrite: 10, output: 40),
+        "claude-opus-5-6": .init(input: 4, cachedInput: 0.2, cacheWrite: 5, output: 20),
+        "claude-sonnet-5-6": .init(input: 2, cachedInput: 0.1, cacheWrite: 2.5, output: 10),
         "claude-fable-5-1": .init(input: 10, cachedInput: 0.25, cacheWrite: 12.5, output: 50),
         "claude-opus-5-5": .init(input: 4, cachedInput: 0.2, cacheWrite: 5, output: 20),
         "claude-sonnet-5-5": .init(input: 2, cachedInput: 0.1, cacheWrite: 2.5, output: 10),
